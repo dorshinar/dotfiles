@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Restore VS Code settings, keybindings, and extensions from default.code-profile.
+
+Inverse of scripts/vscode-profile. Existing settings.json / keybindings.json are
+backed up alongside themselves as *.bak.<timestamp> before being overwritten.
+Settings are merged: profile keys win, keys that exist only locally are kept.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+home = os.path.expanduser("~")
+user_dir = f"{home}/Library/Application Support/Code/User"
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+src = sys.argv[1] if len(sys.argv) > 1 else f"{root}/default.code-profile"
+
+# `code` on PATH is a `#!/usr/bin/env bash` script; on machines where Homebrew
+# bash is blocked, run the bundled script with system bash instead.
+BUNDLED = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+
+
+def code_cmd():
+    for cmd in (["code"], ["/bin/bash", BUNDLED]):
+        try:
+            subprocess.run(cmd + ["--version"], check=True, capture_output=True)
+            return cmd
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            continue
+    return None
+
+
+def write(path, text):
+    """Write text to path, backing up the previous version if it differs."""
+    text = text if text.endswith("\n") else text + "\n"
+    name = os.path.basename(path)
+    if os.path.exists(path):
+        with open(path) as f:
+            if f.read() == text:
+                print(f"    {name} (unchanged)")
+                return
+        dst = f"{path}.bak.{int(time.time())}"
+        shutil.copy2(path, dst)
+        print(f"    backed up {name} -> {os.path.basename(dst)}")
+    with open(path, "w") as f:
+        f.write(text)
+    print(f"    {name}")
+
+
+profile = json.load(open(src))
+os.makedirs(user_dir, exist_ok=True)
+
+# --- settings ---------------------------------------------------------------
+settings_text = json.loads(profile["settings"])["settings"].replace("\r", "")
+settings_path = f"{user_dir}/settings.json"
+try:
+    new = json.loads(settings_text)
+    try:
+        local = json.load(open(settings_path))
+    except (FileNotFoundError, json.JSONDecodeError):
+        local = {}
+    kept = {k: v for k, v in local.items() if k not in new}
+    if kept:
+        print(f"    kept local-only settings: {', '.join(sorted(kept))}")
+    write(settings_path, json.dumps({**new, **kept}, indent=2, ensure_ascii=False))
+except json.JSONDecodeError:
+    # JSONC with comments/trailing commas: can't merge safely, write verbatim.
+    write(settings_path, settings_text)
+
+# --- keybindings ------------------------------------------------------------
+kb_text = json.loads(profile["keybindings"])["keybindings"].replace("\r", "")
+write(f"{user_dir}/keybindings.json", kb_text)
+
+# --- extensions -------------------------------------------------------------
+wanted = [e["identifier"]["id"] for e in json.loads(profile["extensions"])]
+cmd = code_cmd()
+if cmd is None:
+    print(f"    ⚠️  no working `code` CLI; install manually: {' '.join(wanted)}")
+    sys.exit(0)
+installed = {e.lower() for e in subprocess.check_output(cmd + ["--list-extensions"], text=True).split()}
+missing = [e for e in wanted if e.lower() not in installed]
+for ext in missing:
+    print(f"    installing {ext}")
+    subprocess.run(cmd + ["--install-extension", ext, "--force"], check=False)
+print(f"    {len(wanted) - len(missing)} extensions already present, {len(missing)} installed")
