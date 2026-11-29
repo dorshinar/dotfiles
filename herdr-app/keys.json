@@ -50,7 +50,8 @@
     "alt-]": "pane.go:right",
     "alt-[": "pane.go:left",
     "alt-a": "mod.open:attention",
-    "cmd-a": "mod.open:attention"
+    "cmd-a": "mod.open:attention",
+    "cmd-j": "my-composer.box"
   },
   "terminal": {
     "cmd-c": "terminal.copy",

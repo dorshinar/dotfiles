@@ -98,11 +98,11 @@
                 "pane": {
                   "header": {
                     "content": {
-                      "mod": "pane"
+                      "mod": "my-composer"
                     },
                     "reveal": "always",
-                    "height": 30,
-                    "position": "top"
+                    "height": 60,
+                    "position": "bottom"
                   },
                   "background": "background",
                   "border": {
