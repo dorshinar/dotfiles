@@ -3,9 +3,9 @@
 // its first terminal is in now, only where unusual: branch, ahead/behind. At the row's end, the
 // space's most urgent agent: a spinner while one works, "!" when one needs you, a dot when one
 // finished unseen; idle and agentless spaces stay quiet. A repo's worktrees can sit in groups
-// (see kind.js): a foldable row each, after the loose worktrees. "Review" fills itself from
-// checkout.sh's label; others are made from the menu. A worktree dropped on a group's row, or on
-// a worktree in it, joins it; dropped on its repo's own row it leaves its group.
+// (see kind.js): a foldable row each, after the loose worktrees, shown while it holds one. A
+// group fills itself from checkout.sh's label, or is made from the menu. A worktree dropped on a
+// group's row, or on a worktree in it, joins it; dropped on its repo's own row it leaves its group.
 // A worktree my-worktree is deleting shows a spinner and "deleting…" until git is done; then
 // this mod closes its space and toasts the result (the dialog itself is long closed by then).
 // A worktree whose branch's pull request merged (asked of GitHub now and then) shows
@@ -42,6 +42,16 @@ const foldKey = (repo, group) => JSON.stringify([repo, group]);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const machineOf = (r) => (r.header ? r.machine : r.w.machine ?? null);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
+// A native Claude pane (the my-claude mod) is not a terminal, so a space's own status does not
+// count it. Each one keeps its word in shared("my-claude.status") with its space and tab: the
+// stronger of the two is the space's status here. A tab that is gone says nothing.
+const RANK = { blocked: 3, done: 2, working: 1 };
+const statusOf = (w) => {
+  let best = w.status;
+  for (const e of Object.values(shared("my-claude.status") ?? {}))
+    if (e?.space === w.id && w.tabs.some((tab) => tab.id === e.tab) && (RANK[e.status] ?? 0) > (RANK[best] ?? 0)) best = e.status;
+  return best;
+};
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
@@ -406,8 +416,7 @@ export default class Spaces extends View {
       names.forEach((name, n) => {
         const members = kids.filter((k) => kind.get(k) === name);
         const folded = this.groupFolded.has(foldKey(r.g.repo, name));
-        const rank = { blocked: 3, done: 2, working: 1 };
-        const status = members.map((k) => k.w.status).reduce((a, b) => ((rank[b] ?? 0) > (rank[a] ?? 0) ? b : a), null);
+        const status = members.map((k) => statusOf(k.w)).reduce((a, b) => ((RANK[b] ?? 0) > (RANK[a] ?? 0) ? b : a), null);
         out.push({ header: name, repo: r.g.repo, machine: r.w.machine ?? null, count: members.length, folded, status });
         if (!folded || all) branch(members, n === names.length - 1, name, folded);
       });
@@ -437,15 +446,14 @@ export default class Spaces extends View {
     }
   }
 
-  // A repo's groups in shown order: the ones made (kept even when empty), then any a worktree's
-  // mark names but the list doesn't. Those join the list, so the menu offers what this shows;
-  // only "Review" stays out of it, coming and going with its label as it always did.
+  // A repo's groups that hold a worktree, in the list's order. An empty one is not shown but
+  // stays in the list, so it keeps its place and the menu still offers it; one a worktree's mark
+  // or label names but the list doesn't joins the list.
   groups(repo, kinds) {
     const known = groupsOf(repo);
     const names = [...new Set([...known, ...kinds.filter((k) => k !== NONE)])];
-    const keep = names.filter((n) => n !== REVIEW || known.includes(n));
-    if (keep.length !== known.length) setGroups(repo, keep);
-    return names;
+    if (names.length !== known.length) setGroups(repo, names);
+    return names.filter((n) => kinds.includes(n));
   }
 
   // A repo's worktree spaces with their checkout, whether shown yet or not.
@@ -539,7 +547,7 @@ export default class Spaces extends View {
       })
       .child(svg(`mods/workspace-chrome/${header === REVIEW ? "git-compare" : "layers"}.svg`).size(12).flex_none())
       .child(div().flex_1().truncate().child(header))
-      .when(folded || !count, (el) => el.child(div().flex_none().child(count ? String(count) : "empty")))
+      .when(folded, (el) => el.child(div().flex_none().child(String(count))))
       .when(Boolean(mark), (el) => el.child(mark))
       .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none());
   }
@@ -612,7 +620,7 @@ export default class Spaces extends View {
     const on = w.active;
     const pr = this.pr[key] ?? null;
     const removing = Boolean((shared("worktree.removing") ?? {})[w.id]);
-    const mark = removing ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900) : agentMark(t, w.status);
+    const mark = removing ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900) : agentMark(t, statusOf(w));
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
@@ -668,8 +676,9 @@ export default class Spaces extends View {
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
-          .child(div().flex_shrink(0).max_w(150).truncate().text_color(removing ? t.dim : t.foreground).child(w.name))
-          .child(removing ? h_flex().flex_1().min_w(0).justify_end().text_size(11.5).text_color(t.dim).child("deleting…") : g ? this.gitTail(g, tree, w.name, t, pr) : div().flex_1())
+          // While deleting, the name gives way: a label with no room was drawn over it.
+          .child(div().when(removing, (el) => el.flex_1().min_w(0)).when(!removing, (el) => el.flex_shrink(0).max_w(150)).truncate().text_color(removing ? t.dim : t.foreground).child(w.name))
+          .child(removing ? div().flex_none().text_size(11.5).text_color(t.dim).child("deleting…") : g ? this.gitTail(g, tree, w.name, t, pr) : div().flex_1())
           .when(Boolean(mark), (el) => el.child(mark)),
       );
   }
@@ -685,7 +694,7 @@ export default class Spaces extends View {
       .hover((s) => s.bg(t.hover))
       .on_click(() => run("space.select", { id: w.id }))
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
-      .child(agentMark(t, w.status) ?? div().text_color(tone(t, w.status)).child(glyph(w.status)));
+      .child(agentMark(t, statusOf(w)) ?? div().text_color(tone(t, statusOf(w))).child(glyph(statusOf(w))));
   }
 
   render() {

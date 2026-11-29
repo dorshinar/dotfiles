@@ -1,8 +1,9 @@
 // Which group a worktree sits in under its repo in the spaces list ("Review", or any the person
 // made). The mark (right-click, "Move to …", or a drop on a group) is kept in shared state by
-// worktree path, so it survives the space closing and opening again; a space Claude opened for
-// review arrives in "Review" already, through the `kind=review` label checkout.sh --kind puts on
-// its terminals. The groups themselves (so an empty one still shows) are a list per repo.
+// worktree path, so it survives the space closing and opening again; a space checkout.sh opened
+// with --kind arrives in that group already, through the `kind=<group>` label it puts on the
+// terminals (`kind=Review`, `kind=Scratch`). The groups themselves (their order, and what
+// the menu offers; one shows while it holds a worktree) are a list per repo.
 // Same file in my-menu.
 import { shared, setShared, terminals } from "herdr";
 
@@ -17,7 +18,7 @@ export const kindKey = (machine, top) => JSON.stringify([machine ?? null, top]);
 // `ts`: terminals(), read once by a caller that asks about many spaces (each read copies every terminal).
 export function labeled(space, ts = terminals()) {
   const id = local(space.id);
-  return ts.some((t) => t.labels?.["herdr.space"] === id && t.labels?.kind === "review") ? REVIEW : NONE;
+  return ts.find((t) => t.labels?.["herdr.space"] === id && t.labels?.kind)?.labels.kind ?? NONE;
 }
 
 export function kindOf(space, top, ts) {
