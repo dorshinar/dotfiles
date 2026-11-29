@@ -1,4 +1,4 @@
-// alt-a and cmd-a ("mod.open:attention" in keys.json): jump to the agent that needs me most.
+// alt-a and cmd-shift-a ("mod.open:attention" in keys.json): jump to the agent that needs me most.
 // Order: blocked, then done (finished while I wasn't looking: the blue dot), then working,
 // then idle; within a group the most recently changed first. The agent already in front
 // of me is skipped, so the key always goes somewhere. Looking at a done agent makes it

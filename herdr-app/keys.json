@@ -50,8 +50,10 @@
     "alt-]": "pane.go:right",
     "alt-[": "pane.go:left",
     "alt-a": "mod.open:attention",
-    "cmd-a": "mod.open:attention",
-    "cmd-j": "my-composer.box"
+    "cmd-shift-a": "mod.open:attention",
+    "cmd-shift-j": { "command": "tab.new", "args": { "mod": "my-claude", "name": "claude" } },
+    "cmd-alt-j": { "command": "pane.split", "args": { "direction": "right", "mod": "my-claude", "props": { "new": true } } },
+    "cmd-alt-shift-j": { "command": "pane.split", "args": { "direction": "down", "mod": "my-claude", "props": { "new": true } } }
   },
   "terminal": {
     "cmd-c": "terminal.copy",
