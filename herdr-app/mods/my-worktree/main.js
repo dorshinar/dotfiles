@@ -108,6 +108,44 @@ async function repoOf(folder, on) {
   return { top: top.out, main, name: main.split("/").pop(), linked: main !== top.out };
 }
 
+const STATUS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"];
+// Everything the remove dialog asks about a folder, in one trip to its machine: each exec
+// is a trip, and six of them in a row were the dialog's wait. Exits 3 or 4 outside git.
+const CHECK = `cd "$1" 2>/dev/null || exit 3
+printf 'home\\t%s\\n' "$HOME"
+top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 4
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 4
+printf 'top\\t%s\\ncommon\\t%s\\n' "$top" "$common"
+[ -f "$top/.gitmodules" ] && printf 'modules\\t1\\n'
+st=$(git ${STATUS.join(" ")}) || exit 5
+[ -n "$st" ] && printf 'dirty\\t1\\n'
+exit 0`;
+// A check this recent is not made again at Enter.
+const FRESH = 2000;
+
+// What removing a folder's checkout would lose: { home, repo, dirty, mods, unpushed }
+// (repo null outside git; home absent where there is no sh).
+async function risk(folder, on) {
+  let r = null;
+  try { r = await exec("sh", ["-c", CHECK, "sh", folder], { on }); } catch {}
+  if (!r || ![0, 3, 4, 5].includes(r.code)) {
+    // No sh there (Windows): the same answers, one call each.
+    const repo = await repoOf(folder, on);
+    if (!repo) return { repo: null };
+    const status = await git(repo.top, STATUS, on);
+    if (!status.ok) throw new Error(status.err || "git status failed.");
+    return { repo, dirty: status.out !== "", ...(await submodules(repo.top, on)) };
+  }
+  if (r.code === 5) throw new Error((r.stderr ?? "").trim() || "git status failed.");
+  const got = Object.fromEntries((r.stdout ?? "").split("\n").filter(Boolean).map((l) => l.split("\t")));
+  if (r.code !== 0) return { home: got.home, repo: null };
+  const main = got.common.endsWith("/.git") ? got.common.slice(0, -5) : got.common;
+  const repo = { top: got.top, main, name: main.split("/").pop(), linked: main !== got.top };
+  // Without a .gitmodules there is nothing to walk.
+  const { mods, unpushed } = got.modules ? await submodules(repo.top, on) : { mods: [], unpushed: [] };
+  return { home: got.home, repo, dirty: Boolean(got.dirty), mods, unpushed };
+}
+
 export default class Worktree extends View {
   init(_props, cx) {
     this.action = this.action ?? "remove";
@@ -136,6 +174,12 @@ export default class Worktree extends View {
     if (this.action === "remove") this.handle.focus();
     cx.spawn(async (cx) => {
       try {
+        if (this.action === "remove") {
+          if (!this.space()) throw new Error("No space to remove: open this from a space's menu or with a space focused.");
+          this.folder = props()?.folder || place(this.space()) || this.userHome;
+          this.show(await this.check());
+          return cx.notify();
+        }
         if (this.on) {
           let result;
           try { result = await exec("sh", ["-c", 'printf %s "$HOME"'], { on: this.on }); } catch {}
@@ -143,14 +187,8 @@ export default class Worktree extends View {
           if (result.code !== 0 || !result.stdout.trim()) throw new Error("Could not find the remote home folder.");
           this.userHome = result.stdout.trim().replace(/\\/g, "/");
         }
-        if (this.action === "remove" && !this.space()) throw new Error("No space to remove: open this from a space's menu or with a space focused.");
         this.folder = props()?.folder || place(this.space()) || this.userHome;
-        // The repo is set last: Enter does nothing until the warnings it consents to are known.
         const repo = await repoOf(this.folder, this.on);
-        if (repo && this.action === "remove") {
-          this.dirty = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on)).out !== "";
-          this.unpushed = (await submodules(repo.top, this.on)).unpushed;
-        }
         if (repo && this.opening) this.list = await checkouts(repo, this.on);
         this.repo = repo;
         cx.notify();
@@ -171,20 +209,45 @@ export default class Worktree extends View {
     else run("overlay.close");
   }
 
-  go(cx) {
-    if (this.busy || !this.repo) return;
-    cx.spawn(async (cx) => this.work(cx));
+  // Starts the check of what removal loses. Enter waits for a running one.
+  check() {
+    this.until = Infinity;
+    this.checking = risk(this.folder || ".", this.on);
+    const done = () => { this.until = Date.now() + FRESH; };
+    this.checking.then(done, done);
+    return this.checking;
   }
 
-  async work(cx) {
-    if (this.busy || !this.repo) return;
+  // Puts a check's answer on screen.
+  show(r) {
+    this.userHome ??= r.home ?? null;
+    this.repo = r.repo;
+    this.dirty = Boolean(r.dirty);
+    this.unpushed = r.unpushed ?? [];
+  }
+
+  go(cx) {
+    const remove = this.action === "remove";
+    if (this.busy || (remove ? this.repo === null : !this.repo)) return;
+    // Enter consents to the warnings on screen now, not to those a check brings later.
+    const seen = { checked: this.repo !== undefined, dirty: this.dirty, unpushed: this.unpushed };
+    cx.spawn(async (cx) => this.work(cx, seen));
+  }
+
+  async work(cx, seen) {
+    if (this.busy) return;
     this.busy = true;
     this.error = "";
     cx.notify();
-    try { this.error = this.action === "remove" ? await this.remove() : await this.create(); }
-    catch (error) { this.error = String(error); }
+    let stay = false;
+    try {
+      // null: nothing went wrong and the dialog stays (it says why).
+      const error = this.action === "remove" ? await this.remove(seen) : await this.create();
+      stay = error === null;
+      this.error = error ?? "";
+    } catch (error) { this.error = String(error); }
     this.busy = false;
-    if (!this.error) this.close();
+    if (!this.error && !stay) this.close();
     cx.notify();
   }
 
@@ -215,20 +278,19 @@ export default class Worktree extends View {
     else run("space.new", { folder: c.path, machine: this.on });
   }
 
-  async remove() {
+  async remove(seen) {
     const s = this.space();
-    const status = await git(this.repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on);
-    if (!status.ok) return status.err || "git status failed.";
-    // git refuses a worktree with submodules unless forced, because their
-    // history goes with it. The popup already showed what's at risk; only
-    // risk that appeared since it opened gets one more warning.
-    const { mods, unpushed } = await submodules(this.repo.top, this.on);
-    const changed = (status.out && !this.dirty) || unpushed.some((name) => !this.unpushed.includes(name));
-    this.dirty ||= status.out !== "";
-    this.unpushed = [...new Set([...this.unpushed, ...unpushed])];
-    if (changed) return "It changed since this opened. Enter again removes it anyway.";
+    if (Date.now() > this.until) this.check();
+    const r = await this.checking;
+    this.show(r);
+    if (!r.repo?.linked) return null;
+    // The dialog showed what's at risk; risk it had not shown yet (Enter came before the
+    // check ended, or it appeared since) gets one more warning.
+    const unseen = (r.dirty && !seen.dirty) || r.unpushed.some((name) => !seen.unpushed.includes(name));
+    if (unseen) return seen.checked ? "It changed since this opened. Enter again removes it anyway." : "Enter again removes it anyway.";
     if ((shared("worktree.removing") ?? {})[s.id]) return "Already being deleted.";
-    const force = this.dirty || mods.length > 0;
+    // git refuses a worktree with submodules unless forced, because their history goes with it.
+    const force = r.dirty || r.mods.length > 0;
     const started = await hc(["run", "--bg", "--no-parent", "--json", ...(this.on ? ["--on", this.on] : []), "--", "git", "-C", this.repo.main, "worktree", "remove", ...(force ? ["--force"] : []), this.repo.top]);
     if (started.code !== 0) return (started.stderr || started.stdout || "hc run failed.").trim();
     let address;
@@ -322,27 +384,34 @@ export default class Worktree extends View {
     const s = this.space();
     const r = this.repo;
     const title = remove ? `Remove worktree ${s?.name ?? ""}?` : `New worktree${r ? ` of ${r.name}` : ""}`;
+    // A remote home is known only once the check is back.
+    const short = (p) => (this.userHome ? tilde(p, this.userHome) : p);
     const detail =
-      r === undefined
-        ? "…"
-        : r === null
-          ? `${this.folder ? tilde(this.folder, this.userHome) : "This folder"} is not in a git repository.`
-          : remove
-            ? !r.linked
-              ? "This is the repository's main checkout, not a worktree."
-              : `Deletes ${tilde(r.top, this.userHome)} in the background and closes the space when done. The branch stays.`
+      r === null
+        ? `${this.folder ? short(this.folder) : "This folder"} is not in a git repository.`
+        : remove
+          ? r && !r.linked
+            ? "This is the repository's main checkout, not a worktree."
+            : `Deletes ${r ? short(r.top) : "this space's checkout"} in the background and closes the space when done. The branch stays.`
+          : r === undefined
+            ? "…"
             : `A new space on a checkout in ${tilde(ROOT(this.userHome), this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
-    const blocked = !r || (remove && !r.linked);
+    const blocked = remove ? r === null || (r && !r.linked) : !r;
+    // Herdr's own buttons (the `confirm` mod's).
+    const button = (id, label, bg, fg, onClick) =>
+      h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1().border_color(id === "no" ? t.input : bg).bg(bg).text_color(fg).cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick).child(label);
+    const primary = this.busy ? "Working…" : !remove ? "Create" : this.dirty || this.unpushed.length > 0 ? "Remove anyway" : "Remove";
     return v_flex()
       .id("worktree")
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .size_full()
-      .p(16)
-      .gap(10)
+      .p(18)
+      .gap(12)
+      .rounded(8)
       .bg(t.popover)
       .text_size(13)
-      .child(div().font_semibold().text_color(t.foreground).child(title))
+      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child(title)).child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(div().text_color(t.muted).child(detail))
       .when(remove && this.dirty, (el) => el.child(div().text_color(t.blocked).child("It has uncommitted changes: they will be lost.")))
       .when(remove && this.unpushed.length > 0, (el) => el.child(div().text_color(t.blocked).child(`Submodule ${this.unpushed.join(", ")} has commits that aren't pushed anywhere: they will be lost.`)))
@@ -364,9 +433,10 @@ export default class Worktree extends View {
       .child(
         h_flex()
           .justify_end()
-          .text_size(11)
-          .text_color(t.dim)
-          .child(this.busy ? "working…" : blocked ? "esc close" : remove ? "↵ remove · esc cancel" : "↵ create · esc cancel"),
+          .gap(8)
+          .text_size(12)
+          .child(button("no", blocked ? "Close" : "Cancel", t.raised, t.foreground, () => this.close()))
+          .when(!blocked, (el) => el.child(button("yes", primary, t.solid, t.solid_foreground, (_e, cx) => this.go(cx)))),
       );
   }
 }
