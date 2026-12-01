@@ -603,18 +603,25 @@ export default class Spaces extends View {
     const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
     const repo = tree || same(g.name) ? "" : g.name;
     const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
-    return h_flex()
+    // Two children of the row, so the badge and the arrows keep their width: inside one
+    // tail that shrinks to nothing they were drawn over the name.
+    const text = h_flex()
       .flex_1()
       .min_w(0)
-      .gap(5)
       .justify_end()
-      .items_center()
       .text_size(11.5)
       .text_color(t.dim)
-      .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
-      .when(Boolean(pr), (el) => el.child(div().flex_none().px(4).rounded(4).bg(t.ansi2 + "26").text_color(t.ansi2).child(`merged #${pr.number}`)))
-      .when(!pr && g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
-      .when(!pr && g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
+      .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)));
+    if (!pr && !(g.ahead > 0) && !(g.behind > 0)) return [text];
+    const marks = h_flex()
+      .flex_none()
+      .gap(5)
+      .items_center()
+      .text_size(11.5)
+      .when(Boolean(pr), (el) => el.child(div().px(4).rounded(4).bg(t.ansi2 + "26").text_color(t.ansi2).child(`merged #${pr.number}`)))
+      .when(!pr && g.ahead > 0, (el) => el.child(div().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
+      .when(!pr && g.behind > 0, (el) => el.child(div().text_color(t.ansi1).child(`\u2193${g.behind}`)));
+    return [text, marks];
   }
 
   row({ w, i, g, key, tree, group }, t) {
@@ -675,11 +682,11 @@ export default class Spaces extends View {
         h_flex()
           .gap(9)
           .items_center()
-          .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
+          .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
-          // While deleting, the name gives way: a label with no room was drawn over it.
-          .child(div().when(removing, (el) => el.flex_1().min_w(0)).when(!removing, (el) => el.flex_shrink(0).max_w(150)).truncate().text_color(removing ? t.dim : t.foreground).child(w.name))
-          .child(removing ? div().flex_none().text_size(11.5).text_color(t.dim).child("deleting…") : g ? this.gitTail(g, tree, w.name, t, pr) : div().flex_1())
+          // The name gives way to what follows it: a label with no room was drawn over it.
+          .child(div().min_w(0).when(removing, (el) => el.flex_1()).when(!removing, (el) => el.max_w(150)).truncate().text_color(removing ? t.dim : t.foreground).child(w.name))
+          .children(removing ? [div().flex_none().text_size(11.5).text_color(t.dim).child("deleting…")] : g ? this.gitTail(g, tree, w.name, t, pr) : [div().flex_1()])
           .when(Boolean(mark), (el) => el.child(mark)),
       );
   }
