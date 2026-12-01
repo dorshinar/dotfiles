@@ -3,7 +3,9 @@
 // Opened with no props (a key: mod.open:my-worktree) it removes the focused space's worktree.
 // (Personal clone of the shipped `worktree` mod. Removal runs in a core terminal instead of
 // exec(): deleting a big checkout outlasts exec's 30 s, and a kill mid-way left half-deleted
-// worktrees. my-spaces watches the terminal, shows "deleting…" on the row, then closes the space.)
+// worktrees. my-spaces watches the terminal, shows "deleting…" on the row, then closes the space.
+// The terminal only renames the checkout aside and clears its git entry, so the space closes
+// within seconds; the files are deleted after it, in the background: see REMOVE.)
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
@@ -122,6 +124,41 @@ st=$(git ${STATUS.join(" ")}) || exit 5
 exit 0`;
 // A check this recent is not made again at Enter.
 const FRESH = 2000;
+
+// What removal runs on the checkout's machine: sh -c REMOVE sh <main> <top> <1 to force>.
+// Deleting the files is the slow part: minutes for a checkout with node_modules, where every
+// file is a hard link shared with the other checkouts and each unlink costs more the more of
+// them there are. So the folder is renamed aside and git clears the entry of a folder that is
+// gone, which is the whole wait; the files go in the background at idle priority. Before
+// deleting, that job ends what still runs in the folder (hunk --watch outlives its terminal),
+// and after it sweeps folders an interrupted removal left more than a day ago. The job gets a
+// session of its own before this script returns: what is left in the terminal's ends with it.
+// Unforced, a checkout with changes is refused, as git worktree remove would.
+const REMOVE = `main=$1 top=$2 force=$3
+if [ "$force" != 1 ] && [ -n "$(git -C "$top" ${STATUS.join(" ")} 2>/dev/null)" ]; then
+  echo "$top contains modified or untracked files" >&2
+  exit 1
+fi
+trash="$(dirname "$top")/.$(basename "$top").removing-$$"
+mv "$top" "$trash" || exit 1
+if ! git -C "$main" worktree remove --force "$top"; then
+  mv "$trash" "$top"
+  exit 1
+fi
+bg='trash=$1
+sleep 10
+if [ -d /proc/self ]; then
+  for p in /proc/[0-9]*; do
+    case "$(readlink "$p/cwd" 2>/dev/null)" in "$trash"|"$trash"/*) kill -9 "$(basename "$p")" 2>/dev/null ;; esac
+  done
+fi
+nice -n 19 rm -rf "$trash"
+find "$(dirname "$trash")" -maxdepth 1 -name ".*.removing-*" -cmin +1440 -exec nice -n 19 rm -rf {} +'
+detach() {
+  if command -v setsid >/dev/null 2>&1; then setsid "$@"; else perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; fi
+}
+detach sh -c 'nohup sh -c "$1" sh "$2" </dev/null >/dev/null 2>&1 &' sh "$bg" "$trash"
+exit 0`;
 
 // What removing a folder's checkout would lose: { home, repo, dirty, mods, unpushed }
 // (repo null outside git; home absent where there is no sh).
@@ -291,7 +328,9 @@ export default class Worktree extends View {
     if ((shared("worktree.removing") ?? {})[s.id]) return "Already being deleted.";
     // git refuses a worktree with submodules unless forced, because their history goes with it.
     const force = r.dirty || r.mods.length > 0;
-    const started = await hc(["run", "--bg", "--no-parent", "--json", ...(this.on ? ["--on", this.on] : []), "--", "git", "-C", this.repo.main, "worktree", "remove", ...(force ? ["--force"] : []), this.repo.top]);
+    // Where there is no sh (r.home absent: Windows), git removes it itself and the space waits.
+    const command = r.home ? ["sh", "-c", REMOVE, "sh", this.repo.main, this.repo.top, force ? "1" : "0"] : ["git", "-C", this.repo.main, "worktree", "remove", ...(force ? ["--force"] : []), this.repo.top];
+    const started = await hc(["run", "--bg", "--no-parent", "--json", ...(this.on ? ["--on", this.on] : []), "--", ...command]);
     if (started.code !== 0) return (started.stderr || started.stdout || "hc run failed.").trim();
     let address;
     try { address = JSON.parse(started.stdout).address; } catch { return "hc run returned no terminal address."; }
@@ -392,7 +431,7 @@ export default class Worktree extends View {
         : remove
           ? r && !r.linked
             ? "This is the repository's main checkout, not a worktree."
-            : `Deletes ${r ? short(r.top) : "this space's checkout"} in the background and closes the space when done. The branch stays.`
+            : `Closes the space and deletes ${r ? short(r.top) : "its checkout"} in the background. The branch stays.`
           : r === undefined
             ? "…"
             : `A new space on a checkout in ${tilde(ROOT(this.userHome), this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;

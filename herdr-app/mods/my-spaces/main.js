@@ -263,7 +263,8 @@ export default class Spaces extends View {
   removeWorktree() {
     const space = focused()?.space ?? spaces().find((s) => s.active)?.id;
     if (!space) return notify({ title: "No space is focused", level: "warning" });
-    openOverlay({ mod: "my-worktree", kind: "dialog", width: 440, height: 260, props: { space, action: "remove" } });
+    // No height: the dialog is then as tall as its content, warnings included.
+    openOverlay({ mod: "my-worktree", kind: "dialog", width: 440, props: { space, action: "remove" } });
   }
 
   // Worktree branches whose pull request merged: GitHub is asked per repo, every MERGED_EVERY,
@@ -343,7 +344,7 @@ export default class Spaces extends View {
     const at = focused()?.space;
     const space = spaces().find((s) => s.id === id) ?? merged.find((s) => s.id === at) ?? (merged.length === 1 ? merged[0] : null);
     if (!space) return notify({ title: merged.length ? "Several worktrees merged" : "No merged worktree", body: merged.length ? "Focus the one to remove first." : undefined, level: "warning" });
-    openOverlay({ mod: "my-worktree", kind: "dialog", width: 440, height: 260, props: { space: space.id, action: "remove" } });
+    openOverlay({ mod: "my-worktree", kind: "dialog", width: 440, props: { space: space.id, action: "remove" } });
   }
 
   // Removals my-worktree started (shared "worktree.removing": space id -> { address, top, name }).

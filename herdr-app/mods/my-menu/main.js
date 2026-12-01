@@ -125,7 +125,7 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     // Removal goes through my-worktree, which deletes in the background (see that mod's header).
-    if (it[1] === "worktree") openOverlay({ mod: it[2].action === "remove" ? "my-worktree" : "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    if (it[1] === "worktree") openOverlay({ mod: it[2].action === "remove" ? "my-worktree" : "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : it[2].action === "remove" ? { width: 440 } : { width: 440, height: 260 }), props: it[2] });
     else if (it[1] === "group-move") setKind(it[2].space, it[2].top, it[2].group);
     else if (it[1] === "group-delete") request({ op: "delete", ...it[2] });
     else if (it[1] === "group-new" || it[1] === "group-rename")
