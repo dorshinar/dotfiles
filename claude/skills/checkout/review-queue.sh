@@ -122,6 +122,8 @@ approved_by_me() { jq -e --arg me "$ME" 'any(.latestReviews[]; .author.login == 
 FAILED=0
 fail() { log "$*"; FAILED=1; }
 fetch_branch() { git fetch --quiet origin "+refs/heads/$1:refs/remotes/origin/$1"; }
+# update_state <state file> <jq arguments and filter>
+update_state() { local file="$1"; shift; jq "$@" "$file" >"$file.new" && mv "$file.new" "$file"; }
 
 # The PR of an open space has new commits: tell its agent, which owns what happens next.
 notify_push() {
@@ -145,7 +147,7 @@ notify_push() {
   else
     log "#$pr has new commits, with nothing I review: $agent is not told"
   fi
-  jq --arg sha "$new" '.head_sha = $sha' "$state_file" >"$state_file.new" && mv "$state_file.new" "$state_file"
+  update_state "$state_file" --arg sha "$new" '.head_sha = $sha'
 }
 
 # The PR of an open space is done: delete the space. Removing a checkout takes minutes, so
@@ -176,10 +178,17 @@ for STATE_FILE in "$STATE_DIR"/*.json; do
   [ -e "$STATE_FILE" ] || continue
   PR=$(jq -r .pr "$STATE_FILE")
   WT=$(jq -r .checkout_path "$STATE_FILE")
-  LIVE=$(gh pr view "$PR" --repo "$REPO" --json state,headRefOid,latestReviews) || die "cannot read PR #$PR"
+  LIVE=$(gh pr view "$PR" --repo "$REPO" --json state,headRefOid,latestReviews,title) || die "cannot read PR #$PR"
   DONE=$(jq -r .state <<<"$LIVE")
   if [ "$DONE" = OPEN ]; then
     if ! approved_by_me "$LIVE"; then
+      # Naming a space takes the Herdr app, which is out of reach while my laptop sleeps: a
+      # space opened then shows its folder until a later pass gets the name through.
+      if [ "$DRY_RUN" != 1 ] && [ "$(jq -r .title_set "$STATE_FILE")" = false ] \
+        && "$HERE/rename-space.sh" --space "$(jq -r .space_id "$STATE_FILE")" "$(jq -r .title <<<"$LIVE")" >/dev/null 2>&1; then
+        update_state "$STATE_FILE" '.title_set = true'
+        log "#$PR: its space has its title now"
+      fi
       # Without its checkout the space is one I closed: the queue below reopens it after a push.
       [ ! -d "$WT" ] || [ "$(jq -r .headRefOid <<<"$LIVE")" = "$(jq -r .head_sha "$STATE_FILE")" ] || notify_push "$PR" "$STATE_FILE"
       continue
@@ -226,8 +235,8 @@ for PR in $QUEUE; do
     --claude-args "--dangerously-skip-permissions" --task "$TASK") || { fail "#$PR failed: checkout.sh did not open a space"; continue; }
   WT=$(jq -r .checkout_path <<<"$WS")
   # The commit the checkout landed on, which a push since the PR was read makes newer than SHA.
-  jq -n --argjson pr "$PR" --arg sha "$(git -C "$WT" rev-parse HEAD)" --arg branch "$BRANCH" --arg wt "$WT" \
-    '{pr: $pr, head_sha: $sha, branch: $branch, checkout_path: $wt}' >"$STATE_FILE"
+  jq -n --argjson pr "$PR" --arg sha "$(git -C "$WT" rev-parse HEAD)" --arg branch "$BRANCH" --arg wt "$WT" --argjson ws "$WS" \
+    '{pr: $pr, head_sha: $sha, branch: $branch, checkout_path: $wt, space_id: $ws.space_id, title_set: ($ws.space_name != null)}' >"$STATE_FILE"
   log "#$PR opened: $BRANCH in $WT (task sent: $(jq -r .task_sent <<<"$WS"))"
 done
 
