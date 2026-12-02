@@ -121,7 +121,15 @@ ME=$(gh api user --jq .login) || die "cannot read my GitHub login"
 approved_by_me() { jq -e --arg me "$ME" 'any(.latestReviews[]; .author.login == $me and .state == "APPROVED")' <<<"$1" >/dev/null; }
 FAILED=0
 fail() { log "$*"; FAILED=1; }
-fetch_branch() { git fetch --quiet origin "+refs/heads/$1:refs/remotes/origin/$1"; }
+# Git reaches GitHub through the ssh agent my laptop forwards, and hangs while it sleeps: a
+# fetch that gets no answer ends this pass's fetching, and a later pass tries again.
+GIT_DOWN=0
+fetch_branch() {
+  [ "$GIT_DOWN" = 0 ] || return 1
+  timeout 120 git fetch --quiet origin "+refs/heads/$1:refs/remotes/origin/$1" && return
+  [ $? != 124 ] || { GIT_DOWN=1; log "git does not answer, so nothing is fetched on this pass"; }
+  return 1
+}
 # update_state <state file> <jq arguments and filter>
 update_state() { local file="$1"; shift; jq "$@" "$file" >"$file.new" && mv "$file.new" "$file"; }
 
