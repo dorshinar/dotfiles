@@ -221,8 +221,8 @@ for PR in $QUEUE; do
     git branch --quiet -f "$BRANCH" "origin/$BRANCH"
   fi
 
-  TASK="Review PR #$PR \"$TITLE\" ($URL) for me. This worktree is the PR's branch at its head commit; the change under review is git diff origin/$BASE...HEAD -- ${SCOPE_DIRS[*]} and nothing else. First rename this space so the sidebar says what the PR is about: ~/.claude/skills/checkout/rename-space.sh \"<2 to 4 words>\". Then run two reviews and give me two separate reports in this chat: the frontend-skills:pr-review skill on PR #$PR, up to its confirmation step, and the frontend-skills:thermo-nuclear-code-quality-review skill on the same change, in a subagent while pr-review runs. Then stop and wait for me. $RULES Before anything that needs dependencies or generated code, run: hc read {setup} | grep -q SETUP-DONE || hc wait {setup} --output SETUP-DONE"
-  WS=$("$HERE/checkout.sh" "$BRANCH" --kind Review --label "review #$PR" --agent-name "review-$PR" \
+  TASK="Review PR #$PR \"$TITLE\" ($URL) for me. This worktree is the PR's branch at its head commit; the change under review is git diff origin/$BASE...HEAD -- ${SCOPE_DIRS[*]} and nothing else. Run two reviews and give me two separate reports in this chat: the frontend-skills:pr-review skill on PR #$PR, up to its confirmation step, and the frontend-skills:thermo-nuclear-code-quality-review skill on the same change, in a subagent while pr-review runs. Then stop and wait for me. $RULES Before anything that needs dependencies or generated code, run: hc read {setup} | grep -q SETUP-DONE || hc wait {setup} --output SETUP-DONE"
+  WS=$("$HERE/checkout.sh" "$BRANCH" --kind Review --label "$TITLE" --agent-name "review-$PR" \
     --claude-args "--dangerously-skip-permissions" --task "$TASK") || { fail "#$PR failed: checkout.sh did not open a space"; continue; }
   WT=$(jq -r .checkout_path <<<"$WS")
   # The commit the checkout landed on, which a push since the PR was read makes newer than SHA.
