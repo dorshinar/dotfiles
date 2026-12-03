@@ -1,8 +1,8 @@
 // Context menus (Herdr's items). Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
-// a command "worktree" opens the worktree dialog instead; the "group-*" ones move a worktree
-// space between the groups of the spaces list and make, rename or delete those groups (a name
+// a command "worktree" opens the worktree dialog instead; the "group-*" ones take a worktree
+// space out of its group in the spaces list and make, rename or delete those groups (a name
 // is asked for in the my-group dialog; the change itself is my-spaces's, see kind.js REQUEST).
 // (Personal clone of the shipped `menu` mod, opened by my-spaces; the group items and the
 // "group" tab, for a group's row, are new.)
@@ -10,7 +10,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec } from "herdr";
-import { kindOf, setKind, groupsOf, request, NONE, REVIEW } from "./kind.js";
+import { kindOf, setKind, request, NONE } from "./kind.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -67,7 +67,6 @@ function items(p, git) {
         ["Rename", "space.rename", { id: tg.id }],
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git?.kind === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
-        ...(space ? [...new Set([...groupsOf(git.repo), REVIEW])].filter((g) => g !== now).map((g) => [`Move to ${g}`, "group-move", { space, top: git.top, group: g }]) : []),
         ...(space && now !== NONE ? [[`Remove from ${now}`, "group-move", { space, top: git.top, group: NONE }]] : []),
         ...(git ? [["New group…", "group-new", { repo: git.repo, ...(space ? { space: tg.id } : {}) }]] : []),
         ["Close", "space.close", { id: tg.id }],
