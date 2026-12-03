@@ -79,6 +79,13 @@ export function agentMark(t, status) {
   return null;
 }
 
+// What a folded group shows of its worktrees' agents: a mark for each state any of them is in.
+// Working is a still ring here, not the rows' spinner: it asks nothing of you.
+export function groupMarks(t, has) {
+  const ring = () => div().flex_none().size(8).rounded(4).border_1().border_color(t.working);
+  return [has.has("blocked") && agentMark(t, "blocked"), has.has("done") && agentMark(t, "done"), has.has("working") && ring()].filter(Boolean);
+}
+
 export default class Spaces extends View {
   init(_props, cx) {
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
@@ -419,8 +426,8 @@ export default class Spaces extends View {
       names.forEach((name, n) => {
         const members = kids.filter((k) => kind.get(k) === name);
         const folded = this.groupFolded.has(foldKey(r.g.repo, name));
-        const status = members.map((k) => statusOf(k.w)).reduce((a, b) => ((RANK[b] ?? 0) > (RANK[a] ?? 0) ? b : a), null);
-        out.push({ header: name, repo: r.g.repo, machine: r.w.machine ?? null, count: members.length, folded, status });
+        const has = new Set(members.map((k) => statusOf(k.w)));
+        out.push({ header: name, repo: r.g.repo, machine: r.w.machine ?? null, count: members.length, folded, has });
         if (!folded || all) branch(members, n === names.length - 1, name, folded);
       });
     }
@@ -517,21 +524,21 @@ export default class Spaces extends View {
     openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 300, props: { tab: "group", target: { repo, group } } });
   }
 
-  // A group's row: click folds its worktrees away; while folded it carries their count and
-  // their most urgent agent, so nothing needing you hides behind it. Right-click renames or
-  // deletes the group; a worktree of the repo dropped on the row joins it.
-  groupHead({ header, repo, count, folded, status }, t, collapsed) {
+  // A group's row: click folds its worktrees away; while folded it carries their count and a
+  // mark per state their agents are in (groupMarks), so nothing needing you hides behind it.
+  // Right-click renames or deletes the group; a worktree of the repo dropped on the row joins it.
+  groupHead({ header, repo, count, folded, has }, t, collapsed) {
     const key = foldKey(repo, header);
     const toggle = (_e, cx) => {
       folded ? this.groupFolded.delete(key) : this.groupFolded.add(key);
       this.saveFolds();
       cx.notify();
     };
-    const mark = folded ? agentMark(t, status) : null;
+    const marks = folded ? groupMarks(t, has) : [];
     if (collapsed)
       return h_flex().id(`group-${key}`).h(16).flex_none().px(6).gap(3).items_center().justify_center().cursor_pointer().on_click(toggle)
         .child(div().flex_1().h(1).bg(t.border))
-        .when(Boolean(mark), (el) => el.child(mark));
+        .children(marks);
     const takes = this.dragged()?.g.repo === repo; // a worktree of this repo is being dragged
     return h_flex().id(`group-${key}`).h(24).flex_none().pl(30).pr(8).gap(6).items_center().rounded(7)
       .text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover))
@@ -557,7 +564,7 @@ export default class Spaces extends View {
       .child(svg(`mods/workspace-chrome/${header === REVIEW ? "git-compare" : "layers"}.svg`).size(12).flex_none())
       .child(div().flex_1().truncate().child(header))
       .when(folded, (el) => el.child(div().flex_none().child(String(count))))
-      .when(Boolean(mark), (el) => el.child(mark))
+      .children(marks)
       .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none());
   }
 
