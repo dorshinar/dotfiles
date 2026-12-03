@@ -242,9 +242,13 @@ for PR in $QUEUE; do
   WS=$("$HERE/checkout.sh" "$BRANCH" --kind Review --label "$TITLE" --agent-name "review-$PR" \
     --claude-args "--dangerously-skip-permissions" --task "$TASK") || { fail "#$PR failed: checkout.sh did not open a space"; continue; }
   WT=$(jq -r .checkout_path <<<"$WS")
+  # checkout.sh names the space seconds after creating it, which can be before the app has
+  # it. By now Claude has started and taken its task, so a second try usually lands.
+  TITLE_SET=$(jq -r '.space_name != null' <<<"$WS")
+  [ "$TITLE_SET" = true ] || ! "$HERE/rename-space.sh" --space "$(jq -r .space_id <<<"$WS")" "$TITLE" >/dev/null 2>&1 || TITLE_SET=true
   # The commit the checkout landed on, which a push since the PR was read makes newer than SHA.
-  jq -n --argjson pr "$PR" --arg sha "$(git -C "$WT" rev-parse HEAD)" --arg branch "$BRANCH" --arg wt "$WT" --argjson ws "$WS" \
-    '{pr: $pr, head_sha: $sha, branch: $branch, checkout_path: $wt, space_id: $ws.space_id, title_set: ($ws.space_name != null)}' >"$STATE_FILE"
+  jq -n --argjson pr "$PR" --arg sha "$(git -C "$WT" rev-parse HEAD)" --arg branch "$BRANCH" --arg wt "$WT" --argjson ws "$WS" --argjson title_set "$TITLE_SET" \
+    '{pr: $pr, head_sha: $sha, branch: $branch, checkout_path: $wt, space_id: $ws.space_id, title_set: $title_set}' >"$STATE_FILE"
   log "#$PR opened: $BRANCH in $WT (task sent: $(jq -r .task_sent <<<"$WS"))"
 done
 
