@@ -2,7 +2,8 @@
 // Order: blocked, then done (finished while I wasn't looking: the blue dot), then working,
 // then idle; within a group the most recently changed first. The agent already in front
 // of me is skipped, so the key always goes somewhere. Looking at a done agent makes it
-// idle, so pressing again moves on to the next finished one. The sidebar's sort setting
+// idle, so pressing again moves on to the next finished one. A target inside a folded group
+// of the spaces list gets its group opened (my-spaces' "reveal"). The sidebar's sort setting
 // and pins don't matter here; that's what agent.next / agent.prev are for.
 // Opened as a 1px window overlay, it acts in init and closes itself at once.
 
@@ -24,7 +25,10 @@ export default class Attention extends View {
     // No overlay under `herdr-app check`, which loads the mod with null props.
     const overlay = props()?.overlay;
     const t = target();
-    if (t) run("agent.focus", { terminal: t.address });
+    if (t) {
+      run("agent.focus", { terminal: t.address });
+      run(`my-spaces.reveal:${t.space}`);
+    }
     if (overlay) closeOverlay(overlay);
   }
 

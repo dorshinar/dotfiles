@@ -115,12 +115,14 @@ export default class Spaces extends View {
     // Keys reach this mod as "my-spaces.<command>" (keys.json). "remove-worktree" opens the
     // my-worktree dialog for the focused space as an overlay; mod.open would dock a copy instead.
     // "prev" and "next" stand in for space.prev and space.next, which go by spaces()' order.
+    // "reveal:<space>" comes from the attention mod, which jumps to spaces a fold may hide.
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "remove-worktree") this.removeWorktree();
         else if (c === "prev" || c === "next") this.step(c === "next" ? 1 : -1);
         else if (c.startsWith("remove-merged")) this.removeMerged(c.slice("remove-merged".length).replace(/^[:\s]+/, ""));
+        else if (c.startsWith("reveal:")) this.reveal(c.slice("reveal:".length));
         cx.notify();
       }
     });
@@ -470,6 +472,12 @@ export default class Spaces extends View {
 
   saveFolds() {
     localStorage.setItem("groups.folded", JSON.stringify([...this.groupFolded]));
+  }
+
+  // Opens the group a space sits folded in.
+  reveal(id) {
+    const r = this.ordered(true).find((r) => r.w?.id === id);
+    if (r?.folded && this.groupFolded.delete(foldKey(r.g.repo, r.group))) this.saveFolds();
   }
 
   // Requests my-menu and my-group leave (kind.js REQUEST), carried out here where the repo's
