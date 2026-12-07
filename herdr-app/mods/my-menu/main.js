@@ -4,12 +4,14 @@
 // a command "worktree" opens the worktree dialog instead; the "group-*" ones take a worktree
 // space out of its group in the spaces list and make, rename or delete those groups (a name
 // is asked for in the my-group dialog; the change itself is my-spaces's, see kind.js REQUEST).
+// "Mark as unread" puts the finished-unseen dot on a space until it is next opened; my-spaces
+// keeps the mark (shared "space.unread") and takes it off, or "Mark as read" does.
 // (Personal clone of the shipped `menu` mod, opened by my-spaces; the group items and the
 // "group" tab, for a group's row, are new.)
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared } from "herdr";
 import { kindOf, setKind, request, NONE } from "./kind.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
@@ -65,6 +67,7 @@ function items(p, git) {
       const now = space ? kindOf(space, git.top) : null;
       return [
         ["Rename", "space.rename", { id: tg.id }],
+        (shared("space.unread") ?? {})[tg.id] ? ["Mark as read", `my-spaces.read:${tg.id}`] : ["Mark as unread", `my-spaces.unread:${tg.id}`],
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git?.kind === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
         ...(space && now !== NONE ? [[`Remove from ${now}`, "group-move", { space, top: git.top, group: NONE }]] : []),
@@ -91,7 +94,7 @@ function items(p, git) {
 }
 
 function menuIcon(command) {
-  const name = command.endsWith(".close") || command === "group-delete" ? "x" : command.endsWith(".rename") || command === "group-rename" ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "group-move" ? "layers" : command === "group-new" ? "folder-plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.startsWith("my-spaces.unread:") ? "clock" : command.startsWith("my-spaces.read:") ? "check" : command.endsWith(".close") || command === "group-delete" ? "x" : command.endsWith(".rename") || command === "group-rename" ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "group-move" ? "layers" : command === "group-new" ? "folder-plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 

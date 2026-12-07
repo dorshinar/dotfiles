@@ -2,7 +2,8 @@
 // grouped by machine when more than one is known. After a space's name, the repo
 // its first terminal is in now, only where unusual: branch, ahead/behind. At the row's end, the
 // space's most urgent agent: a spinner while one works, "!" when one needs you, a dot when one
-// finished unseen; idle and agentless spaces stay quiet. A repo's worktrees can sit in groups
+// finished unseen or the space was marked unread from its menu; idle and agentless spaces stay
+// quiet. A repo's worktrees can sit in groups
 // (see kind.js): a foldable row each, after the loose worktrees, shown while it holds one. A
 // group fills itself from checkout.sh's label, or is made from the menu. A worktree dropped on a
 // group's row, or on a worktree in it, joins it; dropped on its repo's own row it leaves its group.
@@ -46,10 +47,15 @@ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // count it. Each one keeps its word in shared("my-claude.status") with its space and tab: the
 // stronger of the two is the space's status here. A tab that is gone says nothing.
 const RANK = { blocked: 3, done: 2, working: 1 };
+// Spaces marked unread from their menu ({ "<space>": true }): each shows the finished-unseen dot
+// until it is next opened. A closed space's mark is left behind: a machine that is away has no
+// spaces to tell closed from asleep.
+const UNREAD = "space.unread";
 const statusOf = (w) => {
   let best = w.status;
   for (const e of Object.values(shared("my-claude.status") ?? {}))
     if (e?.space === w.id && w.tabs.some((tab) => tab.id === e.tab) && (RANK[e.status] ?? 0) > (RANK[best] ?? 0)) best = e.status;
+  if ((shared(UNREAD) ?? {})[w.id] && (RANK[best] ?? 0) < RANK.done) best = "done";
   return best;
 };
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
@@ -123,6 +129,8 @@ export default class Spaces extends View {
     // my-worktree dialog for the focused space as an overlay; mod.open would dock a copy instead.
     // "prev" and "next" stand in for space.prev and space.next, which go by spaces()' order.
     // "reveal:<space>" comes from the attention mod, which jumps to spaces a fold may hide.
+    // "unread:<space>" and "read:<space>" come from the space's menu (my-menu).
+    this.front = null; // the space in front at the last look
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -130,6 +138,8 @@ export default class Spaces extends View {
         else if (c === "prev" || c === "next") this.step(c === "next" ? 1 : -1);
         else if (c.startsWith("remove-merged")) this.removeMerged(c.slice("remove-merged".length).replace(/^[:\s]+/, ""));
         else if (c.startsWith("reveal:")) this.reveal(c.slice("reveal:".length));
+        else if (c.startsWith("unread:")) this.setUnread(c.slice("unread:".length), true);
+        else if (c.startsWith("read:")) this.setUnread(c.slice("read:".length), false);
         cx.notify();
       }
     });
@@ -140,10 +150,26 @@ export default class Spaces extends View {
     cx.timer.every(250, (cx) => this.checkNew(cx));
   }
 
+  setUnread(id, on) {
+    const all = { ...(shared(UNREAD) ?? {}) };
+    if (on) all[id] = true;
+    else delete all[id];
+    setShared(UNREAD, all);
+  }
+
+  // Opening a space reads it. One marked while in front stays unread until it is left and
+  // opened again; the first look after a start reads nothing.
+  readFront(sp) {
+    const front = sp.find((s) => s.active)?.id ?? null;
+    if (this.front && front && front !== this.front && (shared(UNREAD) ?? {})[front]) this.setUnread(front, false);
+    this.front = front ?? this.front;
+  }
+
   checkNew(cx) {
     this.serveGroupRequest(cx);
     const now = Date.now();
     const sp = spaces();
+    this.readFront(sp);
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes());
     if (due.size) this.refreshGit(due, cx);
