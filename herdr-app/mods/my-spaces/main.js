@@ -421,9 +421,13 @@ export default class Spaces extends View {
     notify(toast);
   }
 
-  menu(w) {
+  // What this list knows of the space's checkout goes along (as my-menu's checkout() gives it;
+  // null: not a repo), so the menu draws whole at once. Not known yet: my-menu asks git itself.
+  menu(w, key) {
+    const g = this.git[key];
+    const git = g ? { kind: g.linked ? "linked" : "main", top: g.top, repo: g.repo } : key in this.git && !this.unsure.has(key) ? null : undefined;
     // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 300, props: { tab: "space", target: { id: w.id } } });
+    openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 300, props: { tab: "space", target: { id: w.id }, ...(git === undefined ? {} : { git }) } });
   }
 
   // Spaces in order, each worktree space moved under its main checkout's: the loose ones
@@ -718,7 +722,7 @@ export default class Spaces extends View {
         } else if (from === i) run("space.select", { id: w.id });
         cx.notify();
       })
-      .on_mouse_down("right", () => this.menu(w))
+      .on_mouse_down("right", () => this.menu(w, key))
       .child(
         h_flex()
           .gap(9)

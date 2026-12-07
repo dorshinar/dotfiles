@@ -1,5 +1,7 @@
 // Context menus (Herdr's items). Opened as a popup with
-// props { tab: "pane" | "tab" | "space" | "global", target }.
+// props { tab: "pane" | "tab" | "space" | "global", target, git? }. `git` is a space's
+// checkout as my-spaces knows it (see checkout(); null: not a repo); without it git is asked
+// here, and the items that need it come a moment later.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
 // a command "worktree" opens the worktree dialog instead; the "group-*" ones take a worktree
 // space out of its group in the spaces list and make, rename or delete those groups (a name
@@ -115,7 +117,8 @@ export default class Menu extends View {
     const p = props();
     const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
     const folder = space && place(space);
-    if (folder)
+    if (p?.git !== undefined) this.git = p.git;
+    else if (folder)
       cx.spawn(async (cx) => {
         this.git = await checkout(folder, space.machine).catch(() => null);
         cx.notify();
