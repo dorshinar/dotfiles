@@ -46,3 +46,5 @@ mkdir -p ~/.claude/skills
 for skill in "$ROOT_DIRECTORY"/claude/skills/*/; do
   ln -vnfs "${skill%/}" ~/.claude/skills/
 done
+# Only the script: a machine uses it once statusLine in its ~/.claude/settings.json names this path.
+ln -vnfs "$ROOT_DIRECTORY/claude/statusline.sh" ~/.claude/statusline.sh
