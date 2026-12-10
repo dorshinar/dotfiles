@@ -26,15 +26,18 @@ Done when every changed file is read and every claim you will make is marked **c
 
 One narrative, in this order:
 
-1. **The change.** What it does and why, its size and its shape (what is new, what plugs into existing code), where the review stands (the reviewer's threads, fixed or open, in a line), then the route of the walk in one line. Take the intent from the code, the PR description and the history, and say so when it is stated nowhere.
+1. **The change.** What it does and why, its size and its shape (what is new, what plugs into existing code), where the review stands (the reviewer's threads, fixed or open, in a line), then the route of the walk in one line and how many pieces on it need the reviewer's eyes. Take the intent from the code, the PR description and the history, and say so when it is stated nowhere.
 2. **The walk.** The important parts, ordered so each needs only what came before. Each part says what happens there and proves it with an excerpt and its `file:lines`:
    - Changed code: a `diff` fenced block with a few lines of context, `+` and `-` on the left.
    - New file: a language-tagged block, captioned as new.
    - Existing code: cited by `file:lines`; shown only when the part cannot be followed without it, captioned as existing.
    - Excerpts are copied from git output of the PR head, skipped lines marked.
-3. **Asides, where they belong.** Right after the excerpt it concerns, a short callout with its status: `> [!NOTE]` for context (a precedent, the history of a line, a thread the reviewer already raised), `> [!WARNING]` for a potential issue. A change of intent or consequence outranks a change of lines; something the PR leaves out counts.
+3. **Asides, where they belong.** Right after the excerpt it concerns, a short callout:
+   - `> [!IMPORTANT]` marks a piece that needs the reviewer's own judgment and says why: it is sensitive (permissions, gating, cache, routing, data changes), done in an uncommon way (cite the common way), new infrastructure others will build on, hard to undo, or it changes behavior outside the diff. Selective: most parts of a walk carry none.
+   - `> [!WARNING]` is a potential issue, with its status. A change of intent or consequence outranks a change of lines; something the PR leaves out counts.
+   - `> [!NOTE]` is context: a precedent, the history of a line, a thread the reviewer already raised.
 4. **Left out.** A line or two on the run-of-the-mill changes the walk skipped.
-5. **To raise.** The potential issues once more as a short list, each pointing back to its place in the walk, without what the reviewer already raised.
+5. **Your eyes.** The marked pieces and the potential issues once more as a short list, each pointing back to its place in the walk, without what the reviewer already raised.
 
 In chat, give the tour in legs of about a screen, breaking where the subject changes, and go on when the reviewer says so.
 
