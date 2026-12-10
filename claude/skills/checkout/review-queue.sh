@@ -1,8 +1,8 @@
 #!/bin/bash
 # Open a Herdr review space for every open PR that asks for my review directly (not through a
 # team) and touches what I review: frontend code and the GraphQL schema, never backend code.
-# Its Claude agent runs pr-review and the thermo-nuclear review, reports both in chat and
-# waits: nothing reaches GitHub without my word in that space.
+# Its Claude agent runs pr-review and the thermo-nuclear review, gives one report for both in
+# chat and waits: nothing reaches GitHub without my word in that space.
 #
 # Usage: review-queue.sh --start     run the loop in a Herdr terminal of its own (once)
 #        review-queue.sh --loop      the loop itself: a pass every 15 minutes in working hours,
@@ -116,6 +116,8 @@ in_scope() {
 }
 
 RULES="Your review covers the frontend and the GraphQL schema only: files under ${SCOPE_DIRS[*]}. You may read backend code to verify a frontend or schema claim, as pr-review allows, and that is all it is for: no finding, comment or report line about any other path, do not take backend code as precedent or as best practice, and never drop or soften a finding because of how the backend is implemented. Post nothing to GitHub, and leave files and commits untouched, until I say in this chat what to post. Keep Bash calls plain, with no heredocs or inline scripts, write files with the Write tool, and tell every subagent the same. These rules belong to this review: save none of them to memory."
+# One report for the reviews together, so I read a verdict and one list, not two reports to merge.
+REPORT="Give me one report in this chat, combined across the reviews you ran, under these three headings and with nothing before or after them. VERDICT: approve or request changes, one verdict for the PR, and why in one sentence. ISSUES TO RAISE: one numbered list of the findings of all the reviews, the most severe first, a finding two reviews made listed once; each is file:line, what is wrong and what to ask the author for, in two lines at most. RESOLVED ISSUES: what an earlier round raised and the head commit fixes, your earlier findings, posted or not, and my review comments on the PR alike, one line each. Write None under a heading that has nothing."
 ME=$(gh api user --jq .login) || die "cannot read my GitHub login"
 # My latest review of the PR is an approval: it takes a `gh pr view --json latestReviews`.
 approved_by_me() { jq -e --arg me "$ME" 'any(.latestReviews[]; .author.login == $me and .state == "APPROVED")' <<<"$1" >/dev/null; }
@@ -149,7 +151,7 @@ notify_push() {
   fetch_branch "$branch" || { fail "#$pr failed: cannot fetch $branch"; return; }
   new=$(git rev-parse "origin/$branch")
   if in_scope "$pr"; then
-    task="PR #$pr has new commits: origin/$branch moved from ${old:0:12} to ${new:0:12}, already fetched. What happens next is yours. Move this checkout to the new head: git merge --ff-only origin/$branch, or git reset --hard origin/$branch when the author rewrote the branch and the checkout holds nothing of its own. Reinstall dependencies when the lockfile changed. Then decide what the push deserves: nothing when it touches no file in your scope or only merges the base branch, a review of what changed since ${old:0:12} when it is a small fix, the full cycle of pr-review and the thermo review otherwise. Report as before, in two separate reports, or in one line when the push deserves nothing; check your findings I have not posted against the new head before you carry them over. Then stop and wait for me. $RULES"
+    task="PR #$pr has new commits: origin/$branch moved from ${old:0:12} to ${new:0:12}, already fetched. What happens next is yours. Move this checkout to the new head: git merge --ff-only origin/$branch, or git reset --hard origin/$branch when the author rewrote the branch and the checkout holds nothing of its own. Reinstall dependencies when the lockfile changed. Then decide what the push deserves: nothing when it touches no file in your scope or only merges the base branch, a review of what changed since ${old:0:12} when it is a small fix, the full cycle of pr-review and the thermo review otherwise. Check your findings I have not posted against the new head before you carry them over. $REPORT When the push deserves nothing, say so in one line instead. Then stop and wait for me. $RULES"
     hc send "$agent" "$task" --json >/dev/null || { fail "#$pr failed: cannot reach its agent $agent"; return; }
     log "#$pr has new commits: told $agent about ${new:0:12}"
   else
@@ -238,7 +240,7 @@ for PR in $QUEUE; do
     git branch --quiet -f "$BRANCH" "origin/$BRANCH"
   fi
 
-  TASK="Review PR #$PR \"$TITLE\" ($URL) for me. This worktree is the PR's branch at its head commit; the change under review is git diff origin/$BASE...HEAD -- ${SCOPE_DIRS[*]} and nothing else. Run two reviews and give me two separate reports in this chat: the frontend-skills:pr-review skill on PR #$PR, up to its confirmation step, and the frontend-skills:thermo-nuclear-code-quality-review skill on the same change, in a subagent while pr-review runs. Then stop and wait for me. $RULES Before anything that needs dependencies or generated code, run: hc read {setup} | grep -q SETUP-DONE || hc wait {setup} --output SETUP-DONE"
+  TASK="Review PR #$PR \"$TITLE\" ($URL) for me. This worktree is the PR's branch at its head commit; the change under review is git diff origin/$BASE...HEAD -- ${SCOPE_DIRS[*]} and nothing else. Run two reviews: the frontend-skills:pr-review skill on PR #$PR, up to its confirmation step, and the frontend-skills:thermo-nuclear-code-quality-review skill on the same change, in a subagent while pr-review runs. $REPORT Then stop and wait for me. $RULES Before anything that needs dependencies or generated code, run: hc read {setup} | grep -q SETUP-DONE || hc wait {setup} --output SETUP-DONE"
   WS=$("$HERE/checkout.sh" "$BRANCH" --kind Review --label "$TITLE" --agent-name "review-$PR" \
     --claude-args "--dangerously-skip-permissions" --task "$TASK") || { fail "#$PR failed: checkout.sh did not open a space"; continue; }
   WT=$(jq -r .checkout_path <<<"$WS")
