@@ -17,13 +17,14 @@ In wiz-sec/wiz the tour covers the frontend and the GraphQL schema: `web/**`, `g
 
 Code outside the scope is read to verify a claim about code inside it, and that is all it is for: it gets no part of the walk, no mark and no line in "Your eyes"; it is never precedent or best practice; and no potential issue is dropped or softened because of how it is implemented. The opening says in a line what the PR holds outside the scope, left to its own reviewers.
 
+The tour is about the code. What is between the author and their PR stays out of it: CI results, the draft state, whether it can merge, and bot comments, except a bot comment that contradicts or strengthens one of the reviewer's own.
+
 ## 1. Research the whole PR
 
 Finish this before the first word of the tour.
 
 - The full diff, and the PRs stacked under or on it when the callers or the backend of this change live there.
 - The reviewer's own review threads (reviewer = `gh api user`): what they raised, and whether each fix is in the code.
-- CI checks and bot comments on the head commit.
 - Whatever else judging the code takes: precedents in the repo for anything done an unusual way, git history where the age or origin of a line matters, callers outside the diff whose behavior changes.
 
 Done when every changed file is read and every claim you will make is marked **confirmed by reading**, **run** or **not confirmed**.
