@@ -13,7 +13,7 @@ Read-only. Read the PR head through `git fetch origin pull/<n>/head:refs/tour/<n
 
 ## Scope
 
-The tour covers what pr-review reviews in the repo: the `review` globs under the repo's name in that skill's `knowledge/scope.json` (`installPath` of `frontend-skills@frontend-shared-knowledge` in `~/.claude/plugins/installed_plugins.json`, then `skills/pr-review/knowledge/scope.json`). A repo not listed there is toured whole.
+In wiz-sec/wiz the tour covers the frontend and the GraphQL schema: `web/**`, `gqlgen/**` and `gqlgen-backoffice/**`. Any other repo is toured whole.
 
 Code outside the scope is read to verify a claim about code inside it, and that is all it is for: it gets no part of the walk, no mark and no line in "Your eyes"; it is never precedent or best practice; and no potential issue is dropped or softened because of how it is implemented. The opening says in a line what the PR holds outside the scope, left to its own reviewers.
 
