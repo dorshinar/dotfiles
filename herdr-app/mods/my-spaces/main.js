@@ -128,14 +128,17 @@ export default class Spaces extends View {
     // Keys reach this mod as "my-spaces.<command>" (keys.json). "remove-worktree" opens the
     // my-worktree dialog for the focused space as an overlay; mod.open would dock a copy instead.
     // "prev" and "next" stand in for space.prev and space.next, which go by spaces()' order.
+    // "back" shows the space that was in front before the current one.
     // "reveal:<space>" comes from the attention mod, which jumps to spaces a fold may hide.
     // "unread:<space>" and "read:<space>" come from the space's menu (my-menu).
     this.front = null; // the space in front at the last look
+    this.previous = null; // the space that was in front before it
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "remove-worktree") this.removeWorktree();
         else if (c === "prev" || c === "next") this.step(c === "next" ? 1 : -1);
+        else if (c === "back") this.back();
         else if (c.startsWith("remove-merged")) this.removeMerged(c.slice("remove-merged".length).replace(/^[:\s]+/, ""));
         else if (c.startsWith("reveal:")) this.reveal(c.slice("reveal:".length));
         else if (c.startsWith("unread:")) this.setUnread(c.slice("unread:".length), true);
@@ -161,6 +164,7 @@ export default class Spaces extends View {
   // opened again; the first look after a start reads nothing.
   readFront(sp) {
     const front = sp.find((s) => s.active)?.id ?? null;
+    if (this.front && front && front !== this.front) this.previous = this.front;
     if (this.front && front && front !== this.front && (shared(UNREAD) ?? {})[front]) this.setUnread(front, false);
     this.front = front ?? this.front;
   }
@@ -484,6 +488,16 @@ export default class Spaces extends View {
       const r = walk[(((from + by * k) % n) + n) % n];
       if (!hidden(r)) return run("space.select", { id: r.w.id });
     }
+  }
+
+  // Back to the space that was in front before this one; again returns, like alt-tab. A fold
+  // that hides it opens. The look is taken now: the switch may be younger than the last look.
+  back() {
+    this.readFront(spaces());
+    const id = this.previous;
+    if (!id || !spaces().some((s) => s.id === id)) return notify({ title: "No previous space", level: "warning" });
+    this.reveal(id);
+    run("space.select", { id });
   }
 
   // A repo's groups that hold a worktree, in the list's order. An empty one is not shown but

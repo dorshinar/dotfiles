@@ -46,6 +46,7 @@
     "cmd-9": "space.select:9",
     "cmd-shift-up": "my-spaces.prev",
     "cmd-shift-down": "my-spaces.next",
+    "ctrl-tab": "my-spaces.back",
     "alt-z": "pane.zoom",
     "alt-]": "pane.go:right",
     "alt-[": "pane.go:left",
