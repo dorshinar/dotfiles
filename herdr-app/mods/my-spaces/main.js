@@ -129,7 +129,8 @@ export default class Spaces extends View {
     cx.timer.every(30000, (cx) => this.checkMerged(cx));
     // Keys reach this mod as "my-spaces.<command>" (keys.json). "remove-worktree" opens the
     // my-worktree dialog for the focused space as an overlay; mod.open would dock a copy instead.
-    // "prev" and "next" stand in for space.prev and space.next, which go by spaces()' order.
+    // "prev", "next" and "select:<n>" stand in for space.prev, space.next and space.select:<n>,
+    // which go by spaces()' order.
     // "back" shows the space that was in front before the current one.
     // "reveal:<space>" comes from the attention mod, which jumps to spaces a fold may hide.
     // "unread:<space>" and "read:<space>" come from the space's menu (my-menu).
@@ -141,6 +142,7 @@ export default class Spaces extends View {
         if (c === "remove-worktree") this.removeWorktree();
         else if (c === "prev" || c === "next") this.step(c === "next" ? 1 : -1);
         else if (c === "back") this.back();
+        else if (c.startsWith("select:")) this.pick(Number(c.slice("select:".length)));
         else if (c.startsWith("remove-merged")) this.removeMerged(c.slice("remove-merged".length).replace(/^[:\s]+/, ""));
         else if (c.startsWith("reveal:")) this.reveal(c.slice("reveal:".length));
         else if (c.startsWith("unread:")) this.setUnread(c.slice("unread:".length), true);
@@ -475,20 +477,32 @@ export default class Spaces extends View {
     return [...new Set([...rows.map(machineOf).filter(Boolean), ...this.machines.map((m) => m.name)])].sort();
   }
 
-  // The space a row up (-1) or down (1) from the one in front, as the list shows them: machine
-  // by machine, worktrees under their checkout, around at the ends. Folded rows are passed over;
-  // from a space inside a fold it goes to the nearest row showing.
-  step(by) {
+  // The spaces as the list shows them: machine by machine, worktrees under their checkout.
+  // `hidden` marks the ones inside a fold.
+  walk() {
     const rows = this.ordered(true).filter((r) => r.w);
     const remote = this.remotes(rows);
-    const walk = [null, ...remote].flatMap((m) => rows.filter((r) => machineOf(r) === m));
     const hidden = (r) => r.folded || (remote.length > 0 && this.folded.has(machineOf(r)));
+    return [null, ...remote].flatMap((m) => rows.filter((r) => machineOf(r) === m)).map((r) => ({ ...r, hidden: hidden(r) }));
+  }
+
+  // The nth space from the top of the list, from 1. Folded rows are not counted.
+  pick(n) {
+    const r = this.walk().filter((r) => !r.hidden)[n - 1];
+    if (r) run("space.select", { id: r.w.id });
+  }
+
+  // The space a row up (-1) or down (1) from the one in front, in walk()'s order, around at the
+  // ends. Folded rows are passed over; from a space inside a fold it goes to the nearest row
+  // showing.
+  step(by) {
+    const walk = this.walk();
     const n = walk.length;
     const at = walk.findIndex((r) => r.w.active);
     const from = at < 0 && by < 0 ? 0 : at;
     for (let k = 1; k <= n; k++) {
       const r = walk[(((from + by * k) % n) + n) % n];
-      if (!hidden(r)) return run("space.select", { id: r.w.id });
+      if (!r.hidden) return run("space.select", { id: r.w.id });
     }
   }
 
