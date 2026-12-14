@@ -7,6 +7,7 @@
 // (see kind.js): a foldable row each, after the loose worktrees, shown while it holds one. A
 // group fills itself from checkout.sh's label, or is made from the menu. A worktree dropped on a
 // group's row, or on a worktree in it, joins it; dropped on its repo's own row it leaves its group.
+// A group's row dragged onto another group of its repo takes that group's place in the list.
 // A worktree my-worktree is deleting shows a spinner and "deleting…" until git is done; then
 // this mod closes its space and toasts the result (the dialog itself is long closed by then).
 // A worktree whose branch's pull request merged (asked of GitHub now and then) shows
@@ -109,6 +110,7 @@ export default class Spaces extends View {
     this.pressed = null; // index in spaces() of the row being dragged
     this.over = null; // index of the row it's over
     this.overGroup = null; // foldKey of the group row it's over
+    this.pressedGroup = null; // foldKey of the group row being dragged
     this.rows = []; // what ordered() gave the last render
     this.machines = [];
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
@@ -521,6 +523,25 @@ export default class Spaces extends View {
     return this.pressed === null ? null : (this.rows.find((r) => r.w && r.i === this.pressed && r.g?.linked) ?? null);
   }
 
+  // The group being dragged, when it could take the place of the group at `key`: another group
+  // of the same repo. Read at the event, not at render: a press alone draws nothing anew.
+  moving(repo, key) {
+    if (this.pressedGroup === null || this.pressedGroup === key) return null;
+    const [from, name] = JSON.parse(this.pressedGroup);
+    return from === repo ? name : null;
+  }
+
+  // Puts a group where another one is in its repo's list: after it when it came from above,
+  // before it when it came from below, as a dragged space lands.
+  moveGroup(repo, name, onto) {
+    const names = groupsOf(repo);
+    const to = names.indexOf(onto);
+    if (!names.includes(name) || to < 0 || name === onto) return;
+    const next = names.filter((n) => n !== name);
+    next.splice(to, 0, name);
+    setGroups(repo, next);
+  }
+
   saveFolds() {
     localStorage.setItem("groups.folded", JSON.stringify([...this.groupFolded]));
   }
@@ -570,7 +591,8 @@ export default class Spaces extends View {
 
   // A group's row: click folds its worktrees away; while folded it carries their count and a
   // mark per state their agents are in (groupMarks), so nothing needing you hides behind it.
-  // Right-click renames or deletes the group; a worktree of the repo dropped on the row joins it.
+  // Right-click renames or deletes the group; a worktree of the repo dropped on the row joins it;
+  // the row dragged onto another group of the repo takes that group's place (moveGroup).
   groupHead({ header, repo, count, folded, has }, t, collapsed) {
     const key = foldKey(repo, header);
     const toggle = (_e, cx) => {
@@ -584,14 +606,30 @@ export default class Spaces extends View {
         .child(div().flex_1().h(1).bg(t.border))
         .children(marks);
     const takes = this.dragged()?.g.repo === repo; // a worktree of this repo is being dragged
+    const moving = this.moving(repo, key); // another group of this repo is being dragged
+    const names = groupsOf(repo);
+    const down = moving !== null && names.indexOf(moving) < names.indexOf(header); // it would land after this one
     return h_flex().id(`group-${key}`).h(24).flex_none().pl(30).pr(8).gap(6).items_center().rounded(7)
       .text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover))
+      .relative()
       .when(takes && this.overGroup === key, (el) => el.bg(t.selected).text_color(t.foreground))
+      .when(this.pressedGroup === key && this.overGroup !== null, (el) => el.opacity(0.5))
+      .when(moving !== null && this.overGroup === key, (el) => el.child(
+        div().absolute().left(0).right(0).h(2).bg(t.accent)
+          .when(down, (line) => line.bottom(0))
+          .when(!down, (line) => line.top(0)),
+      ))
       .on_click(toggle)
+      .on_mouse_down("left", () => {
+        this.pressedGroup = key;
+        this.pressed = null;
+        this.over = null;
+        this.overGroup = null;
+      })
       .on_mouse_down("right", () => this.groupMenu(repo, header))
       .on_mouse_move((_e, cx) => {
-        const over = takes ? key : null;
-        if (this.pressed !== null && (this.overGroup !== over || this.over !== null)) {
+        const over = takes || this.moving(repo, key) !== null ? key : null;
+        if ((this.pressed !== null || this.pressedGroup !== null) && (this.overGroup !== over || this.over !== null)) {
           this.overGroup = over;
           this.over = null;
           cx.notify();
@@ -599,10 +637,13 @@ export default class Spaces extends View {
       })
       .on_mouse_up("left", (_e, cx) => {
         const from = this.dragged();
+        const moved = this.moving(repo, key);
         this.pressed = null;
         this.over = null;
         this.overGroup = null;
+        this.pressedGroup = null;
         if (from && takes) setKind(from.w, from.g.top, header);
+        else if (moved !== null) this.moveGroup(repo, moved, header);
         cx.notify();
       })
       .child(svg(`mods/workspace-chrome/${header === REVIEW ? "git-compare" : "layers"}.svg`).size(12).flex_none())
@@ -711,12 +752,16 @@ export default class Spaces extends View {
         this.pressed = i;
         this.over = i;
         this.overGroup = null;
+        this.pressedGroup = null;
       })
       .on_mouse_move((_e, cx) => {
         const source = spaces()[this.pressed];
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? i : null;
         if (this.pressed !== null && (this.over !== over || this.overGroup !== null)) {
           this.over = over;
+          this.overGroup = null;
+          cx.notify();
+        } else if (this.pressedGroup !== null && this.overGroup !== null) {
           this.overGroup = null;
           cx.notify();
         }
@@ -728,6 +773,7 @@ export default class Spaces extends View {
         this.pressed = null;
         this.over = null;
         this.overGroup = null;
+        this.pressedGroup = null;
         if (from !== null && over === i && from !== i) {
           run("space.move", { id: spaces()[from].id, index: i + 1 });
           // Dropped among its repo's worktrees: it takes that spot's group (its repo's own row: none).
@@ -785,7 +831,7 @@ export default class Spaces extends View {
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
       .child(v_flex().flex_1().min_h(0).px(8).pb(14).overflow_y_scrollbar().mode("always")
-        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.over = null; this.overGroup = null; cx.notify(); })
+        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.over = null; this.overGroup = null; this.pressedGroup = null; cx.notify(); })
         .children(this.grouped(t, collapsed)));
   }
 }
