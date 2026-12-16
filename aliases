@@ -75,3 +75,26 @@ fi
 kill-port() {
   lsof -t -i tcp:"$1" | xargs kill
 }
+
+# pnpm: a workspace that was installed with the global virtual store keeps using it.
+# claude/skills/checkout/checkout.sh turns it on for the first install of a new worktree; this
+# carries the setting to every later shell there, since an install without it moves
+# node_modules back to the project-local layout, and so does any `pnpm exec` with
+# verify-deps-before-run=install (wiz: task portal:dev, task portal:build). It is read off
+# the installed node_modules, so workspaces installed the usual way are left alone; before
+# each prompt too, for a shell that was opened while the first install was still running.
+__pnpm_shared_store() {
+  emulate -L zsh
+  local d=$PWD link
+  while [[ $d != / && ! -f $d/pnpm-workspace.yaml ]]; do d=${d:h}; done
+  link=($d/node_modules/.pnpm/node_modules/*(N@[1]))
+  if [[ -n $link && ${link:A} == */links/* ]]; then
+    export pnpm_config_enable_global_virtual_store=true __PNPM_SHARED_STORE_AUTO=1
+  elif [[ -n $__PNPM_SHARED_STORE_AUTO ]]; then
+    unset pnpm_config_enable_global_virtual_store __PNPM_SHARED_STORE_AUTO
+  fi
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook chpwd __pnpm_shared_store
+add-zsh-hook precmd __pnpm_shared_store
+__pnpm_shared_store
