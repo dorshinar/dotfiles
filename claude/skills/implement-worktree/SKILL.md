@@ -33,4 +33,4 @@ Do not wait for implementation. Report per ticket:
 | Ticket | Branch | Space | Agent | Path |
 | ------ | ------ | ----- | ----- | ---- |
 
-Tell the user the space appears in the app sidebar nested under the repo, named `{NAME}` (after its checkout folder when the JSON's `space_name` is null), and that `hc ls` shows agent states. The agent stops with changes uncommitted; the user reviews the diff in the hunk pane and drives commit/push/PR. Teardown after merge: `~/.claude/skills/checkout/teardown.sh {PATH} --delete-branch`.
+Tell the user the space appears in the app sidebar nested under the repo, named `{NAME}` (after its checkout folder when the JSON's `space_name` is null), and that `hc ls` shows agent states. The agent stops with changes uncommitted; the user reviews the diff and drives commit/push/PR. Teardown after merge: `~/.claude/skills/checkout/teardown.sh {PATH} --delete-branch`.

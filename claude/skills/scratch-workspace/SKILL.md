@@ -1,6 +1,6 @@
 ---
 name: scratch-workspace
-description: Create a throwaway Herdr worktree space for one-offs or experiments not tied to a Jira ticket. Auto-names the branch `scratch-MMDD-HHMM` off origin/develop, lists it in the sidebar's Scratch group, and uses the standard layout (Claude + a setup-then-hunk pane). Use when the user asks for a scratch, throwaway, experiment, or playground space/workspace/worktree.
+description: Create a throwaway Herdr worktree space for one-offs or experiments not tied to a Jira ticket. Auto-names the branch `scratch-MMDD-HHMM` off origin/develop, lists it in the sidebar's Scratch group, and uses the standard layout (Claude + a setup shell). Use when the user asks for a scratch, throwaway, experiment, or playground space/workspace/worktree.
 ---
 
 # Scratch Worktree Space
