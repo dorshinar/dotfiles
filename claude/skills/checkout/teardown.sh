@@ -62,9 +62,31 @@ done
 COMMON=$(git -C "$WT_PATH" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
   || die "ended $ENDED terminal(s), but $WT_PATH is no longer a git worktree: delete the directory yourself, then run git worktree prune in the main checkout"
 BRANCH=$(git -C "$WT_PATH" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
-RM=(git --git-dir="$COMMON" worktree remove)
-[ "$FORCE" = 1 ] && RM+=(--force)
-OUT=$("${RM[@]}" "$WT_PATH" 2>&1) || die "git worktree remove failed (uncommitted changes? rerun with --force): $OUT"
+# Removal does not wait for the files. Deleting a checkout with node_modules takes minutes
+# here (250k hard links, each unlink slower the more checkouts share the file), so the folder
+# is renamed aside, its entry cleared, and the files go in the background at idle priority.
+if [ "$FORCE" != 1 ] && [ -n "$(git -C "$WT_PATH" --no-optional-locks -c core.fsmonitor=false status --porcelain 2>/dev/null)" ]; then
+  die "$WT_PATH has uncommitted changes: rerun with --force to discard them"
+fi
+TRASH="$(dirname "$WT_PATH")/.$(basename "$WT_PATH").removing-$$"
+mv "$WT_PATH" "$TRASH" || die "cannot rename $WT_PATH aside"
+# git clears the entry of a folder that is gone; if it refuses (a locked worktree), undo.
+OUT=$(git --git-dir="$COMMON" worktree remove --force "$WT_PATH" 2>&1) || { mv "$TRASH" "$WT_PATH"; die "git worktree remove failed: $OUT"; }
+# In the background: end what still runs in there (hunk --watch outlives its terminal), delete,
+# and sweep folders an interrupted removal left more than a day ago. The job gets a session
+# of its own before this script returns, so it outlives the terminal or tool call that ran it.
+BG='trash=$1
+sleep 2
+if [ -d /proc/self ]; then
+  for p in /proc/[0-9]*; do
+    case "$(readlink "$p/cwd" 2>/dev/null)" in "$trash"|"$trash"/*) kill -9 "${p#/proc/}" 2>/dev/null ;; esac
+  done
+fi
+nice -n 19 rm -rf "$trash"
+find "$(dirname "$trash")" -maxdepth 1 -name ".*.removing-*" -cmin +1440 -exec nice -n 19 rm -rf {} +'
+DETACH=(perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV')
+! command -v setsid >/dev/null 2>&1 || DETACH=(setsid)
+"${DETACH[@]}" sh -c 'nohup sh -c "$1" sh "$2" </dev/null >/dev/null 2>&1 &' sh "$BG" "$TRASH"
 BRANCH_DELETED=false
 if [ "$DELETE_BRANCH" = 1 ] && [ -n "$BRANCH" ] && [ "$BRANCH" != HEAD ]; then
   git --git-dir="$COMMON" branch -D "$BRANCH" >/dev/null 2>&1 && BRANCH_DELETED=true
