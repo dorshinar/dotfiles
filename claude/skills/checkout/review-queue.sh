@@ -6,9 +6,10 @@
 # it prepares a tour of the PR (pr-tour).
 #
 # Usage: review-queue.sh --start     run the loop in a Herdr terminal of its own (once)
-#        review-queue.sh --loop      the loop itself: a pass every 15 minutes in working hours,
+#        review-queue.sh --loop      the loop itself: a pass every minute in working hours,
 #                                    every 2 hours outside them
 #        review-queue.sh [--dry-run] one pass
+#        review-queue.sh --with-author <PR>   list the PR's space under "With author" now
 #
 # A PR is skipped while its branch is checked out in any worktree, and when a space was
 # already opened for its current head commit: a review I closed reopens only after a push.
@@ -29,7 +30,7 @@ SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 REPO_DIR="${REVIEW_QUEUE_REPO:-$HOME/wiz-sec/wiz}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/review-queue"
 LOOP_TERMINAL=review-queue
-LOOP_EVERY=900
+LOOP_EVERY=60
 LOOP_EVERY_OFF=7200
 LOOP_TZ=Asia/Jerusalem
 GROUP_MINE="To review"
@@ -49,9 +50,9 @@ report_resume() {
 }
 
 loop() {
-  local last=0 now every day hour
+  local last=0 now every day hour wait
   report_resume
-  log "a pass every $((LOOP_EVERY / 60)) minutes Sun-Thu 09:00-19:00 $LOOP_TZ, every $((LOOP_EVERY_OFF / 3600)) hours otherwise. Enter runs one now, ctrl+c stops the loop."
+  log "a pass every $((LOOP_EVERY / 60)) min Sun-Thu 09:00-19:00 $LOOP_TZ, every $((LOOP_EVERY_OFF / 3600)) hours otherwise. Enter runs one now, ctrl+c stops the loop."
   while :; do
     now=$(date +%s) day=$(TZ=$LOOP_TZ date +%u) hour=$(TZ=$LOOP_TZ date +%H)
     every=$LOOP_EVERY_OFF
@@ -61,9 +62,14 @@ loop() {
       log "pass at $(TZ=$LOOP_TZ date +%H:%M)"
       "$SELF" || log "the pass failed"
     fi
-    # Waking every minute keeps the first pass of a working day on time after a 2 hour wait.
-    # Enter ends the wait and forces a pass. Without a keyboard read fails at once, so sleep.
-    if read -r -t 60 _; then last=0; elif [ $? -le 128 ]; then sleep 60; fi
+    # The wait ends when the next pass is due, counted from the start of the last one, and
+    # after a minute at most: that keeps the first pass of a working day on time after a 2
+    # hour wait. Enter ends the wait and forces a pass. Without a keyboard read fails at
+    # once, so sleep.
+    wait=$((last + every - $(date +%s)))
+    [ "$wait" -ge 1 ] || wait=1
+    [ "$wait" -le 60 ] || wait=60
+    if read -r -t "$wait" _; then last=0; elif [ $? -le 128 ]; then sleep "$wait"; fi
   done
 }
 
@@ -84,20 +90,72 @@ start_loop() {
   log "the loop runs in terminal $LOOP_TERMINAL"
 }
 
+FAILED=0
+fail() { log "$*"; FAILED=1; }
+# update_state <state file> <jq arguments and filter>
+update_state() { local file="$1"; shift; jq "$@" "$file" >"$file.new" && mv "$file.new" "$file"; }
+
+# The sidebar lists a space in the group its terminals' kind label names, so every terminal
+# of the space gets it, the finished ones too. A group I moved the space to by hand in the
+# app wins over the label.
+set_group() {
+  local pr="$1" state_file="$2" group="$3" space terminals terminal
+  [ "$(jq -r .group "$state_file")" != "$group" ] || return 0
+  space=$(jq -r '.space_id // empty' "$state_file")
+  [ -n "$space" ] || return 0
+  if [ "$DRY_RUN" = 1 ]; then log "#$pr would move to $group"; return; fi
+  terminals=$(hc ls --all --json --label "herdr.space=$space" | jq -r '.terminals[].address') || { fail "#$pr failed: cannot list the terminals of its space"; return; }
+  for terminal in $terminals; do
+    hc label "$terminal" "kind=$group" >/dev/null || { fail "#$pr failed: cannot label terminal $terminal"; return; }
+  done
+  update_state "$state_file" --arg group "$group" '.group = $group'
+  log "#$pr moved to $group"
+}
+
+# The review agent runs this right after it submitted my request for changes, so the space
+# changes groups at once and not on the next pass. A pass that is going may hold GitHub's
+# older answer and move the space back, so this waits for it to end.
+with_author() {
+  local pr="$1" state_file="$STATE_DIR/$1.json"
+  [[ "$pr" =~ ^[0-9]+$ ]] || die "usage: review-queue.sh --with-author <PR number>"
+  [ -e "$state_file" ] || die "no review space is open for PR #$pr"
+  exec 9>"$STATE_DIR/lock"
+  flock -w 90 9 || { log "a pass is still going: the next one moves #$pr"; exit 0; }
+  set_group "$pr" "$state_file" "$GROUP_AUTHOR"
+  exit "$FAILED"
+}
+
 DRY_RUN=0
 case "${1:-}" in
   "") ;;
   --dry-run) DRY_RUN=1 ;;
   --loop) loop ;;
   --start) start_loop; exit 0 ;;
-  *) die "usage: review-queue.sh [--start | --loop | --dry-run]" ;;
+  --with-author) with_author "${2:-}" ;;
+  *) die "usage: review-queue.sh [--start | --loop | --dry-run | --with-author <PR>]" ;;
 esac
 
 mkdir -p "$STATE_DIR"
 exec 9>"$STATE_DIR/lock"
 flock -n 9 || { log "the previous pass is still going"; exit 0; }
 cd "$REPO_DIR" || die "no such directory: $REPO_DIR"
-REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || die "cannot resolve the GitHub repository of $REPO_DIR"
+
+# One GraphQL call answers all a pass asks GitHub about pull requests: the repository's name,
+# my login, the open PRs that ask for my review, and every PR that has a state file. gh fills
+# {owner} and {repo} from the checkout. A pass starts a process for a handful of things, not
+# for each field of each PR: the box makes a new process slow, and a pass comes every minute.
+STATE_FILES=("$STATE_DIR"/*.json)
+[ -e "${STATE_FILES[0]}" ] || STATE_FILES=()
+TRACKED=""
+[ ${#STATE_FILES[@]} = 0 ] || TRACKED=$(jq -r '"pr\(.pr): pullRequest(number: \(.pr)) { state headRefOid title reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } } latestReviews(first: 100) { nodes { author { login } state } } }"' "${STATE_FILES[@]}")
+GITHUB=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F search='repo:{owner}/{repo} is:pr is:open user-review-requested:@me' \
+  -f query="query(\$owner: String!, \$repo: String!, \$search: String!) { viewer { login } search(query: \$search, type: ISSUE, first: 100) { nodes { ... on PullRequest { number title url headRefName headRefOid baseRefName isCrossRepository } } } repository(owner: \$owner, name: \$repo) { nameWithOwner $TRACKED } }" \
+  --jq '.data | {me: .viewer.login, repo: .repository.nameWithOwner, queue: .search.nodes, tracked: (.repository | del(.nameWithOwner))}') \
+  || die "cannot read the pull requests of $REPO_DIR from GitHub"
+REPO=$(jq -r .repo <<<"$GITHUB")
+# The fields of a line jq writes for the loops below. Not a tab: read drops an empty field
+# between two of those.
+SEP=$'\x1f'
 
 # What I review is pr-review's own scope for the repo, so the queue and the skill cannot disagree.
 PLUGIN_DIR=$(jq -er '.plugins["frontend-skills@frontend-shared-knowledge"][0].installPath' ~/.claude/plugins/installed_plugins.json) \
@@ -120,17 +178,9 @@ in_scope() {
   return 1
 }
 
-RULES="Your review covers the frontend and the GraphQL schema only: files under ${SCOPE_DIRS[*]}. You may read backend code to verify a frontend or schema claim, as pr-review allows, and that is all it is for: no finding, comment or report line about any other path, do not take backend code as precedent or as best practice, and never drop or soften a finding because of how the backend is implemented. Post nothing to GitHub, and leave files and commits untouched, until I say in this chat what to post. Keep Bash calls plain, with no heredocs or inline scripts, write files with the Write tool, and tell every subagent the same. These rules belong to this review: save none of them to memory."
+RULES="Your review covers the frontend and the GraphQL schema only: files under ${SCOPE_DIRS[*]}. You may read backend code to verify a frontend or schema claim, as pr-review allows, and that is all it is for: no finding, comment or report line about any other path, do not take backend code as precedent or as best practice, and never drop or soften a finding because of how the backend is implemented. Post nothing to GitHub, and leave files and commits untouched, until I say in this chat what to post. When I told you to request changes and that review is submitted, run $SELF --with-author with the PR's number, once: it moves this space to the sidebar's With author group. Keep Bash calls plain, with no heredocs or inline scripts, write files with the Write tool, and tell every subagent the same. These rules belong to this review: save none of them to memory."
 # One report for the reviews together, so I read a verdict and one list, not two reports to merge.
 REPORT="Give me one report in this chat, combined across the reviews you ran, under these four headings and with nothing before or after them. VERDICT: approve or request changes, one verdict for the PR, and why in one sentence. ISSUES TO RAISE: one numbered list of the findings of all the reviews that are not on the PR yet, the most severe first, a finding two reviews made listed once; each is file:line, what is wrong and what to ask the author for, in two lines at most. UNRESOLVED ISSUES: the review comments I wrote on the PR myself that the head commit does not fix, one line each, with the author's answer when there is one. RESOLVED ISSUES: the review comments I wrote on the PR myself, and your earlier findings I have not posted, that the head commit fixes, one line each. Write None under a heading that has nothing. Comments on the PR from Cursor Bugbot, any other bot or another reviewer are the author's to handle and no part of this report, under any heading: name one only on an item of mine or yours that it contradicts or strengthens. CI results, the draft state and whether the PR can merge are between the author and their PR: they are no part of this report either, and the verdict does not rest on them."
-ME=$(gh api user --jq .login) || die "cannot read my GitHub login"
-# The PR asks for my review by name: it takes a `gh pr view --json reviewRequests`. GitHub
-# drops the request when I submit a review, and puts it back when the author asks again.
-requested_of_me() { jq -e --arg me "$ME" 'any(.reviewRequests[]; .login == $me)' <<<"$1" >/dev/null; }
-# My latest review of the PR is an approval: it takes a `gh pr view --json latestReviews`.
-approved_by_me() { jq -e --arg me "$ME" 'any(.latestReviews[]; .author.login == $me and .state == "APPROVED")' <<<"$1" >/dev/null; }
-FAILED=0
-fail() { log "$*"; FAILED=1; }
 # Git reaches GitHub through the ssh agent my laptop forwards, and hangs while it sleeps: a
 # fetch that gets no answer ends this pass's fetching, and a later pass tries again.
 GIT_DOWN=0
@@ -140,26 +190,6 @@ fetch_branch() {
   [ $? != 124 ] || { GIT_DOWN=1; log "git does not answer, so nothing is fetched on this pass"; }
   return 1
 }
-# update_state <state file> <jq arguments and filter>
-update_state() { local file="$1"; shift; jq "$@" "$file" >"$file.new" && mv "$file.new" "$file"; }
-
-# The sidebar lists a space in the group its terminals' kind label names, so every terminal
-# of the space gets it, the finished ones too. A group I moved the space to by hand in the
-# app wins over the label.
-set_group() {
-  local pr="$1" state_file="$2" group="$3" space terminals terminal
-  [ "$(jq -r .group "$state_file")" != "$group" ] || return 0
-  space=$(jq -r '.space_id // empty' "$state_file")
-  [ -n "$space" ] || return 0
-  if [ "$DRY_RUN" = 1 ]; then log "#$pr would move to $group"; return; fi
-  terminals=$(hc ls --all --json --label "herdr.space=$space" | jq -r '.terminals[].address') || { fail "#$pr failed: cannot list the terminals of its space"; return; }
-  for terminal in $terminals; do
-    hc label "$terminal" "kind=$group" >/dev/null || { fail "#$pr failed: cannot label terminal $terminal"; return; }
-  done
-  update_state "$state_file" --arg group "$group" '.group = $group'
-  log "#$pr moved to $group"
-}
-
 # The PR of an open space has new commits: tell its agent, which owns what happens next.
 notify_push() {
   local pr="$1" state_file="$2" branch old new agent agent_state task
@@ -210,28 +240,42 @@ delete_space() {
   ) &
 }
 
-for STATE_FILE in "$STATE_DIR"/*.json; do
-  [ -e "$STATE_FILE" ] || continue
-  PR=$(jq -r .pr "$STATE_FILE")
-  WT=$(jq -r .checkout_path "$STATE_FILE")
-  LIVE=$(gh pr view "$PR" --repo "$REPO" --json state,headRefOid,reviewRequests,latestReviews,title) || die "cannot read PR #$PR"
-  DONE=$(jq -r .state <<<"$LIVE")
-  if [ "$DONE" = OPEN ] && approved_by_me "$LIVE" && ! requested_of_me "$LIVE"; then DONE="approved by me"; fi
+# Every state file beside GitHub's answer for its PR, a line each.
+SPACES=""
+[ ${#STATE_FILES[@]} = 0 ] || SPACES=$(jq -r --argjson github "$GITHUB" '
+  $github.tracked["pr\(.pr)"] as $live
+  | [.pr, .checkout_path, .group, .head_sha, .title_set, $live.state, $live.headRefOid,
+     # The PR asks for my review by name. GitHub drops the request when I submit a review,
+     # and puts it back when the author asks again.
+     any($live.reviewRequests.nodes[]; .requestedReviewer.login == $github.me),
+     # My latest review of the PR is an approval.
+     any($live.latestReviews.nodes[]; .author.login == $github.me and .state == "APPROVED"),
+     $live.title]
+  | map(tostring) | join("\u001f")' "${STATE_FILES[@]}") || die "cannot read the state files"
+
+# The lines come in on a descriptor of their own: what a loop runs may read the keyboard.
+while IFS=$SEP read -r -u 7 PR WT GROUP HEAD_SHA TITLE_SET DONE HEAD REQUESTED APPROVED TITLE; do
+  [ -n "$PR" ] || continue
+  [ "$DONE" != null ] || die "cannot read PR #$PR"
+  STATE_FILE="$STATE_DIR/$PR.json"
+  if [ "$DONE" = OPEN ] && [ "$APPROVED" = true ] && [ "$REQUESTED" = false ]; then DONE="approved by me"; fi
   if [ "$DONE" = OPEN ]; then
     # Naming a space takes the Herdr app, which is out of reach while my laptop sleeps: a
     # space opened then shows its folder until a later pass gets the name through.
-    if [ "$DRY_RUN" != 1 ] && [ "$(jq -r .title_set "$STATE_FILE")" = false ] \
-      && "$HERE/rename-space.sh" --space "$(jq -r .space_id "$STATE_FILE")" "$(jq -r .title <<<"$LIVE")" >/dev/null 2>&1; then
+    if [ "$DRY_RUN" != 1 ] && [ "$TITLE_SET" = false ] \
+      && "$HERE/rename-space.sh" --space "$(jq -r .space_id "$STATE_FILE")" "$TITLE" >/dev/null 2>&1; then
       update_state "$STATE_FILE" '.title_set = true'
       log "#$PR: its space has its title now"
     fi
-    # Without its checkout the space is one I closed: the queue below reopens it after a push.
+    # Without its checkout the space is one I closed, or the PR touched nothing I review: the
+    # queue below looks at it again after a push.
     [ -d "$WT" ] || continue
     # A push to a PR that is with its author goes untold, and head_sha stays at the commit
     # last reviewed: once the author asks for my review again, the agent hears of all of it.
-    if ! requested_of_me "$LIVE"; then set_group "$PR" "$STATE_FILE" "$GROUP_AUTHOR"; continue; fi
-    set_group "$PR" "$STATE_FILE" "$GROUP_MINE"
-    [ "$(jq -r .headRefOid <<<"$LIVE")" = "$(jq -r .head_sha "$STATE_FILE")" ] || notify_push "$PR" "$STATE_FILE"
+    # set_group reads the group from the state file; the line has it already.
+    if [ "$REQUESTED" = false ]; then [ "$GROUP" = "$GROUP_AUTHOR" ] || set_group "$PR" "$STATE_FILE" "$GROUP_AUTHOR"; continue; fi
+    [ "$GROUP" = "$GROUP_MINE" ] || set_group "$PR" "$STATE_FILE" "$GROUP_MINE"
+    [ "$HEAD" = "$HEAD_SHA" ] || notify_push "$PR" "$STATE_FILE"
     continue
   fi
   if [ -d "$WT" ]; then
@@ -239,25 +283,30 @@ for STATE_FILE in "$STATE_DIR"/*.json; do
   elif [ "$DRY_RUN" != 1 ]; then
     rm "$STATE_FILE"
   fi
-done
+done 7<<<"$SPACES"
 
-QUEUE=$(gh search prs "user-review-requested:@me" --repo "$REPO" --state open --limit 100 --json number --jq '.[].number') \
-  || die "cannot list the PRs that wait on my review"
+QUEUE=$(jq -r '.queue[] | [.number, .headRefName, .headRefOid, .baseRefName, .isCrossRepository, .url, .title] | map(tostring) | join("\u001f")' <<<"$GITHUB")
 CHECKED_OUT=$(git worktree list --porcelain | sed -n 's#^branch refs/heads/##p')
 
-for PR in $QUEUE; do
-  INFO=$(gh pr view "$PR" --repo "$REPO" --json title,url,headRefName,headRefOid,baseRefName,isCrossRepository) || die "cannot read PR #$PR"
-  BRANCH=$(jq -r .headRefName <<<"$INFO")
-  SHA=$(jq -r .headRefOid <<<"$INFO")
-  TITLE=$(jq -r .title <<<"$INFO")
-  URL=$(jq -r .url <<<"$INFO")
-  BASE=$(jq -r .baseRefName <<<"$INFO")
+while IFS=$SEP read -r -u 7 PR BRANCH SHA BASE FORK URL TITLE; do
+  [ -n "$PR" ] || continue
   STATE_FILE="$STATE_DIR/$PR.json"
 
   if grep -qxF "$BRANCH" <<<"$CHECKED_OUT"; then log "#$PR skipped: $BRANCH is checked out"; continue; fi
-  if [ -e "$STATE_FILE" ] && [ "$(jq -r .head_sha "$STATE_FILE")" = "$SHA" ]; then log "#$PR skipped: already opened at ${SHA:0:12}"; continue; fi
-  if [ "$(jq -r .isCrossRepository <<<"$INFO")" = true ]; then log "#$PR skipped: its branch lives in a fork"; continue; fi
-  if ! in_scope "$PR"; then log "#$PR skipped: it touches nothing I review"; continue; fi
+  if [ -e "$STATE_FILE" ]; then
+    read -r SEEN OUT_OF_SCOPE <<<"$(jq -r '"\(.head_sha) \(.out_of_scope // false)"' "$STATE_FILE")"
+    if [ "$SEEN" = "$SHA" ] && [ "$OUT_OF_SCOPE" = true ]; then log "#$PR skipped: it touches nothing I review"; continue; fi
+    if [ "$SEEN" = "$SHA" ]; then log "#$PR skipped: already opened at ${SHA:0:12}"; continue; fi
+  fi
+  if [ "$FORK" = true ]; then log "#$PR skipped: its branch lives in a fork"; continue; fi
+  if ! in_scope "$PR"; then
+    log "#$PR skipped: it touches nothing I review"
+    # The files of a PR stay the same until a push, so the answer is kept by head commit, as
+    # a closed space is, and GitHub is not asked for the list again every pass. The state
+    # file goes once the PR is merged or closed.
+    [ "$DRY_RUN" = 1 ] || jq -n --argjson pr "$PR" --arg sha "$SHA" '{pr: $pr, head_sha: $sha, checkout_path: "", out_of_scope: true}' >"$STATE_FILE"
+    continue
+  fi
   if [ "$DRY_RUN" = 1 ]; then log "#$PR would open: $BRANCH"; continue; fi
 
   fetch_branch "$BRANCH" || { fail "#$PR failed: cannot fetch $BRANCH"; continue; }
@@ -284,6 +333,6 @@ for PR in $QUEUE; do
   # checkout.sh opens it as a Review space, which is what lets its setup shell exit.
   set_group "$PR" "$STATE_FILE" "$GROUP_MINE"
   log "#$PR opened: $BRANCH in $WT (task sent: $(jq -r .task_sent <<<"$WS"), tour sent: $(jq -r .side_task_sent <<<"$WS"))"
-done
+done 7<<<"$QUEUE"
 
 exit "$FAILED"
