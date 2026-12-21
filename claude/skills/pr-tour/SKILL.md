@@ -1,6 +1,6 @@
 ---
 name: pr-tour
-description: Guided tour of a pull request for its reviewer - explains the change, walks through its important parts the way its author would, and says what the reviewer needs to know at the place it matters. On your own PR it collects your comments along the walk and addresses them all at the end. Use when asked for a tour or a walkthrough of a PR.
+description: Guided tour of a pull request for its reviewer - explains the change, walks through its important parts the way its author would, and says what the reviewer needs to know at the place it matters. It collects the reviewer's comments along the walk and addresses them all at the end: drafted review comments on someone else's PR, fixes on your own. Use when asked for a tour or a walkthrough of a PR.
 argument-hint: '[pr-number-or-url] [--out <file>]'
 allowed-tools: Bash(gh *) Bash(git *) Read Grep Glob Agent Write Edit
 ---
@@ -9,7 +9,7 @@ allowed-tools: Bash(gh *) Bash(git *) Read Grep Glob Agent Write Edit
 
 A **tour** is one guided walk through a PR for its reviewer, in a guide's voice: it explains the change, walks the important parts in the order that makes them understandable, and says what the reviewer needs to know at the place it matters.
 
-Read-only, up to the closing round of a tour of [your own PR](#your-own-pr). Read the PR head through `git fetch origin pull/<n>/head:refs/tour/<n>` and `git show`; the checkout, the PR and its threads stay as they are (no comment, no verdict).
+Read-only, except the fixes that close a tour of the reviewer's own PR. Read the PR head through `git fetch origin pull/<n>/head:refs/tour/<n>` and `git show`; the checkout, the PR and its threads stay as they are (no comment, no verdict).
 
 ## Scope
 
@@ -25,6 +25,7 @@ Finish this before the first word of the tour.
 
 - The full diff, and the PRs stacked under or on it when the callers or the backend of this change live there.
 - The reviewer's own review threads (reviewer = `gh api user`): what they raised, and whether each fix is in the code.
+- When the reviewer is the PR's author: the local branch when the checkout is on it, unpushed commits included, and the threads others opened.
 - Whatever else judging the code takes: precedents in the repo for anything done an unusual way, git history where the age or origin of a line matters, callers outside the diff whose behavior changes.
 
 Done when every changed file is read and every claim you will make is marked **confirmed by reading**, **run** or **not confirmed**.
@@ -48,13 +49,13 @@ One narrative, in this order:
 
 In chat, give the tour in legs of about a screen, breaking where the subject changes, and go on when the reviewer says so.
 
-## Your own PR
+## 3. The reviewer's comments
 
-When the reviewer is the PR's author, the tour is their review of their own work, and it ends in changes. Tour the local branch when the checkout is on it, unpushed commits included; the threads to research are the ones others opened.
+The tour is also the reviewer's review: their comments are collected along the walk and addressed together once it ends.
 
 - **Collect.** What the reviewer says about a leg is a review comment, quoted from the tour or written freely. Work out the place it is about yourself (the excerpt quoted, else the leg just shown), confirm it in a line that names that place, and give the next leg. Nothing is fixed, answered or defended during the walk, except a question the next leg cannot be followed without.
 - **Submit.** After the last leg, list the collected comments, numbered, and wait for the reviewer to add, drop or submit.
-- **Address.** Read them all before touching anything, since a later comment can change or cancel an earlier one. Each one ends as a fix in the code, an answer, or the reason the code stays as it is; a fix needs a checkout on the PR's branch, and without one it is described, not made. Close with the list again, each comment with what was done.
+- **Address.** Read them all before touching anything, since a later comment can change or cancel an earlier one, and check each against the code. On someone else's PR each one ends as an answer, a review comment drafted for the author at its `file:lines`, or the reason it does not hold; nothing is posted. On the reviewer's own PR each one ends as a fix in the code, an answer, or the reason the code stays as it is; a fix needs a checkout on the PR's branch, and without one it is described, not made. Close with the list again, each comment with what was done.
 
 ## Without a reviewer in the chat
 
