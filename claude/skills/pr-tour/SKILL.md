@@ -1,15 +1,15 @@
 ---
 name: pr-tour
-description: Guided tour of a pull request for its reviewer - explains the change, walks through its important parts the way its author would, and says what the reviewer needs to know at the place it matters. Use when asked for a tour or a walkthrough of a PR.
+description: Guided tour of a pull request for its reviewer - explains the change, walks through its important parts the way its author would, and says what the reviewer needs to know at the place it matters. On your own PR it collects your comments along the walk and addresses them all at the end. Use when asked for a tour or a walkthrough of a PR.
 argument-hint: '[pr-number-or-url] [--out <file>]'
-allowed-tools: Bash(gh *) Bash(git *) Read Grep Glob Agent Write
+allowed-tools: Bash(gh *) Bash(git *) Read Grep Glob Agent Write Edit
 ---
 
 # PR tour
 
 A **tour** is one guided walk through a PR for its reviewer, in a guide's voice: it explains the change, walks the important parts in the order that makes them understandable, and says what the reviewer needs to know at the place it matters.
 
-Read-only. Read the PR head through `git fetch origin pull/<n>/head:refs/tour/<n>` and `git show`; the checkout, the PR and its threads stay as they are (no comment, no verdict).
+Read-only, up to the closing round of a tour of [your own PR](#your-own-pr). Read the PR head through `git fetch origin pull/<n>/head:refs/tour/<n>` and `git show`; the checkout, the PR and its threads stay as they are (no comment, no verdict).
 
 ## Scope
 
@@ -47,6 +47,14 @@ One narrative, in this order:
 5. **Your eyes.** The marked pieces and the potential issues once more as a short list, each pointing back to its place in the walk, without what the reviewer already raised.
 
 In chat, give the tour in legs of about a screen, breaking where the subject changes, and go on when the reviewer says so.
+
+## Your own PR
+
+When the reviewer is the PR's author, the tour is their review of their own work, and it ends in changes. Tour the local branch when the checkout is on it, unpushed commits included; the threads to research are the ones others opened.
+
+- **Collect.** What the reviewer says about a leg is a review comment, quoted from the tour or written freely. Work out the place it is about yourself (the excerpt quoted, else the leg just shown), confirm it in a line that names that place, and give the next leg. Nothing is fixed, answered or defended during the walk, except a question the next leg cannot be followed without.
+- **Submit.** After the last leg, list the collected comments, numbered, and wait for the reviewer to add, drop or submit.
+- **Address.** Read them all before touching anything, since a later comment can change or cancel an earlier one. Each one ends as a fix in the code, an answer, or the reason the code stays as it is; a fix needs a checkout on the PR's branch, and without one it is described, not made. Close with the list again, each comment with what was done.
 
 ## Without a reviewer in the chat
 
