@@ -34,7 +34,7 @@ Done when every changed file is read and every claim you will make is marked **c
 One narrative, in this order:
 
 1. **The change.** What it does and why, its size and its shape (what is new, what plugs into existing code), where the review stands (the reviewer's threads, fixed or open, in a line), then the route of the walk in one line and how many pieces on it need the reviewer's eyes. Take the intent from the code, the PR description and the history, and say so when it is stated nowhere.
-2. **The walk.** The important parts, ordered so each needs only what came before. Each part says what happens there and proves it with an excerpt and its `file:lines`:
+2. **The walk.** The important parts, starting at the subject of the PR (the code it exists for) and going out to the supporting changes it needed, each told as the PR's own story and not as the answer to a review thread. Each part says what happens there and proves it with an excerpt and its `file:lines`:
    - Changed code: a `diff` fenced block with a few lines of context, `+` and `-` on the left.
    - New file: a language-tagged block, captioned as new.
    - Existing code: cited by `file:lines`; shown only when the part cannot be followed without it, captioned as existing.
