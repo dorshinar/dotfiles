@@ -7,7 +7,8 @@
 // finished unseen or the space was marked unread from its menu; idle and agentless spaces stay
 // quiet. A repo's worktrees can sit in groups
 // (see kind.js): a foldable row each, after the loose worktrees, shown while it holds one. A
-// group fills itself from checkout.sh's label, or is made from the menu. A worktree dropped on a
+// group fills itself from checkout.sh's label, or is made from the menu. My own pull requests go in
+// and out of "Pending Review" by themselves (sortPending). A worktree dropped on a
 // group's row, or on a worktree in it, joins it; dropped on its repo's own row it leaves its group.
 // A group's row dragged onto another group of its repo takes that group's place in the list.
 // A worktree my-worktree is deleting shows a spinner and "deleting…" until git is done; then
@@ -21,7 +22,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, terminals, focused, run, openOverlay, exec, hc, notify, theme, shared, setShared, watchFolder, window, layout, settings, nextCommand } from "herdr";
-import { kindOf, setKind, groupsOf, setGroups, NONE, REVIEW, REQUEST } from "./kind.js";
+import { kindOf, labeled, setKind, groupsOf, setGroups, NONE, REVIEW, REQUEST } from "./kind.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -72,6 +73,16 @@ const MERGED_EVERY = 15 * 60000;
 // doesn't wait for it.
 const PULLS_EVERY = 3 * 60000;
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+
+const PENDING = "Pending Review"; // the group of my own pull requests that wait for a reviewer
+
+// An open pull request waits for a reviewer: it is no draft, not approved, and whoever asked for
+// changes has been asked to look again. GitHub's decision alone stays "changes requested" then.
+export function awaitsReview(pr) {
+  if (pr.isDraft || pr.reviewDecision === "APPROVED") return false;
+  const asked = new Set(pr.reviewRequests.nodes.map((n) => n.requestedReviewer?.login));
+  return pr.latestOpinionatedReviews.nodes.every((r) => r.state !== "CHANGES_REQUESTED" || asked.has(r.author?.login));
+}
 
 const CHECKS = { SUCCESS: "ansi2", FAILURE: "ansi1", ERROR: "ansi1", PENDING: "ansi3", EXPECTED: "ansi3" };
 
@@ -406,7 +417,9 @@ export default class Spaces extends View {
     const slug = await this.slug(on, places[0].top);
     let data = {};
     if (slug) {
-      const fields = "{ nodes { number title author { __typename login ... on User { name } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }";
+      const fields = "{ nodes { number title author { __typename login ... on User { name } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"
+        + " isDraft reviewDecision reviewRequests(first: 50) { nodes { requestedReviewer { ... on User { login } } } }"
+        + " latestOpinionatedReviews(first: 50) { nodes { state author { login } } } } }";
       const parts = places.map((p, i) => `b${i}: pullRequests(headRefName: ${JSON.stringify(p.branch)}, states: OPEN, first: 1, orderBy: { field: CREATED_AT, direction: DESC }) ${fields}`);
       const query = `query={ viewer { login } repository(owner: ${JSON.stringify(slug[0])}, name: ${JSON.stringify(slug[1])}) { ${parts.join(" ")} } }`;
       const r = await exec("gh", ["api", "graphql", "-f", query], { cwd: places[0].top, on });
@@ -425,7 +438,25 @@ export default class Spaces extends View {
         name: pr.author?.name || login,
         bot: pr.author?.__typename === "Bot",
         mine: login === data.viewer.login,
+        pending: login === data.viewer.login && awaitsReview(pr),
       };
+    }
+    await this.sortPending(new Set(places.map((p) => p.key)));
+  }
+
+  // Puts the spaces at these places in the Pending Review group while my pull request waits for a
+  // reviewer, and takes them out once it doesn't. It goes by the kind label, as checkout.sh does,
+  // so a space moved by hand stays where it was put, and one labeled for another group is left alone.
+  async sortPending(keys) {
+    const ps = panes(), ts = terminals();
+    for (const w of spaces()) {
+      const key = where(w, ps);
+      const pull = this.pulls[key];
+      if (!keys.has(key) || !pull || pull.branch !== this.git[key]?.branch) continue;
+      const label = labeled(w, ts);
+      if (pull.pending ? label !== NONE : label !== PENDING) continue;
+      const id = w.id.replace(/^[^/]+\//, "");
+      for (const term of ts) if (term.labels?.["herdr.space"] === id) await hc(["label", term.address, `kind=${pull.pending ? PENDING : ""}`]);
     }
   }
 
@@ -615,7 +646,9 @@ export default class Spaces extends View {
   // or label names but the list doesn't joins the list.
   groups(repo, kinds) {
     const known = groupsOf(repo);
-    const names = [...new Set([...known, ...kinds.filter((k) => k !== NONE)])];
+    // Pending Review starts at the top: it is my own work. It can be dragged from there.
+    const first = kinds.includes(PENDING) && !known.includes(PENDING) ? [PENDING] : [];
+    const names = [...new Set([...first, ...known, ...kinds.filter((k) => k !== NONE)])];
     if (names.length !== known.length) setGroups(repo, names);
     return names.filter((n) => kinds.includes(n));
   }
