@@ -847,6 +847,8 @@ export default class Spaces extends View {
       .flex_none()
       // The gap around a card is part of it, so a drop between two cards lands.
       .when(card, (el) => el.py(3))
+      // Set in under its group's row; a loose worktree's card is not.
+      .when(card && Boolean(group) && group !== NONE, (el) => el.pl(14))
       .when(!card, (el) => el.px(8).h(30).justify_center().rounded(8))
       .when(!card && on, (el) => el.bg(t.selected))
       .when(!card && !on, (el) => el.hover((s) => s.bg(t.hover)))
