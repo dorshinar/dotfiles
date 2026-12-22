@@ -1,8 +1,8 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
 // its first terminal is in now, only where unusual: branch, ahead/behind. A worktree is a card:
-// its name, its branch on a line of its own, its pull request's number and checks (asked of
-// GitHub now and then) and, when somebody else opened it, the author. At the row's end, the
+// its name, its branch on a line of its own, its pull request's number (asked of GitHub now and
+// then) and, when I opened it, its checks, when somebody else did, the author. At the row's end, the
 // space's most urgent agent: a spinner while one works, "!" when one needs you, a dot when one
 // finished unseen or the space was marked unread from its menu; idle and agentless spaces stay
 // quiet. A repo's worktrees can sit in groups
@@ -904,7 +904,8 @@ export default class Spaces extends View {
   }
 
   // A worktree: its name, its branch with the whole line to itself, and for somebody else's pull
-  // request the author. The number and checks sit on the last line then, else beside the name.
+  // request the author. The number sits on the last line then, else beside the name
+  // with a dot for the checks: those of others are theirs to fix.
   card({ w, g, key }, t, { on, pr, removing, mark }) {
     const known = this.pulls[key];
     const pull = known?.branch === g.branch && known.number ? known : null;
@@ -914,7 +915,7 @@ export default class Spaces extends View {
       ? div().flex_none().px(4).rounded(4).bg(t.ansi2 + "26").text_size(11).text_color(t.ansi2).child(`merged #${pr.number}`)
       : pull && h_flex().flex_none().gap(5).items_center().text_size(11).text_color(t.dim)
         .child(`#${pull.number}`)
-        .when(Boolean(CHECKS[pull.checks]), (el) => el.child(div().flex_none().size(6).rounded(3).bg(t[CHECKS[pull.checks]])));
+        .when(pull.mine && Boolean(CHECKS[pull.checks]), (el) => el.child(div().flex_none().size(6).rounded(3).bg(t[CHECKS[pull.checks]])));
     return v_flex()
       .id(`card-${w.id}`)
       .px(10).py(7).gap(3)
