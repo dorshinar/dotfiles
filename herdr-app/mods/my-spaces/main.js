@@ -1,6 +1,8 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. At the row's end, the
+// its first terminal is in now, only where unusual: branch, ahead/behind. A worktree is a card:
+// its name, its branch on a line of its own, its pull request's number and checks (asked of
+// GitHub now and then) and, when somebody else opened it, the author. At the row's end, the
 // space's most urgent agent: a spinner while one works, "!" when one needs you, a dot when one
 // finished unseen or the space was marked unread from its menu; idle and agentless spaces stay
 // quiet. A repo's worktrees can sit in groups
@@ -18,7 +20,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, terminals, focused, run, openOverlay, exec, hc, notify, theme, shared, setShared, watchFolder, window, layout, nextCommand } from "herdr";
+import { spaces, machines, panes, terminals, focused, run, openOverlay, exec, hc, notify, theme, shared, setShared, watchFolder, window, layout, settings, nextCommand } from "herdr";
 import { kindOf, setKind, groupsOf, setGroups, NONE, REVIEW, REQUEST } from "./kind.js";
 
 function find(node, id) {
@@ -39,7 +41,6 @@ function place(s, ps) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
-const rowHeight = ({ tree }) => (tree ? 28 : 30);
 const foldKey = (repo, group) => JSON.stringify([repo, group]);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const machineOf = (r) => (r.header ? r.machine : r.w.machine ?? null);
@@ -67,7 +68,34 @@ const FALLBACK = 60000;
 // that draws space avatars): one strong color per hue, light and dark alike.
 // How often GitHub is asked whether a repo's worktree branches merged (one query per repo).
 const MERGED_EVERY = 15 * 60000;
+// How often it is asked for the open pull requests the cards show. A branch not asked about yet
+// doesn't wait for it.
+const PULLS_EVERY = 3 * 60000;
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+
+const CHECKS = { SUCCESS: "ansi2", FAILURE: "ansi1", ERROR: "ansi1", PENDING: "ansi3", EXPECTED: "ansi3" };
+
+// "ana/ABC-123/scan-stats" -> { ticket: "ABC-123", rest: "scan-stats" }. What comes before
+// the ticket goes: it is the author's own prefix, and the card names the author.
+export function splitBranch(branch) {
+  const m = branch.match(/^(?:[^/]+\/)*?([a-z]{2,}-\d+)(?:[-_/](.*))?$/i);
+  return m ? { ticket: m[1].toUpperCase(), rest: m[2] ?? "" } : { ticket: "", rest: branch };
+}
+
+// A card's first line: the space's name without the ticket its branch line shows. A name that
+// only repeats the branch or a folder (Herdr's own pick) gives way to the pull request's title.
+export function cardTitle({ name, folder }, g, pull) {
+  const strip = (a) => a.replace(/^[a-z]{2,}-\d+\s*:?\s+/i, "").replace(/^(feat|fix|chore|refactor|test|docs)(\([^)]*\))?!?:\s+/i, "").trim() || a;
+  const same = [g.branch, g.branch && splitBranch(g.branch).ticket, base(g.top), base(folder ?? "")].some((a) => a && a.toLowerCase() === name.toLowerCase());
+  return strip(same && pull?.title ? pull.title : name);
+}
+
+// One color per person, the same on every card and after a restart.
+export function personColor(login) {
+  const all = Object.values(MARK);
+  return all[[...login].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % all.length];
+}
+const initials = (name) => name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map((w) => [...w][0].toUpperCase()).join("");
 
 // A space speaks up only when something in it needs you.
 export function glyph(status) {
@@ -127,6 +155,10 @@ export default class Spaces extends View {
     this.prChecked = {}; // repo -> when GitHub was last asked about its worktree branches
     this.asking = new Set(); // repos being asked right now
     cx.timer.every(30000, (cx) => this.checkMerged(cx));
+    this.pulls = {}; // where() -> { branch, number, title, checks, login, name, bot, mine }; only branch: it has no open one
+    this.pullsChecked = {}; // repo -> when GitHub was last asked for its open pull requests
+    this.askingPulls = new Set(); // repos being asked right now
+    cx.timer.every(5000, (cx) => this.checkPulls(cx));
     // Keys reach this mod as "my-spaces.<command>" (keys.json). "remove-worktree" opens the
     // my-worktree dialog for the focused space as an overlay; mod.open would dock a copy instead.
     // "prev", "next" and "select:<n>" stand in for space.prev, space.next and space.select:<n>,
@@ -334,12 +366,74 @@ export default class Spaces extends View {
     }
   }
 
-  async askMerged(on, places) {
-    const top = places[0].top;
+  // The repo's [owner, name] on GitHub; null when it isn't there.
+  async slug(on, top) {
     const url = await exec("git", ["remote", "get-url", "origin"], { cwd: top, on });
     const m = url.code === 0 && url.stdout.trim().match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/);
-    if (!m) return; // not on GitHub: nothing to ask
-    const slug = `${m[1]}/${m[2]}`;
+    return m ? [m[1], m[2]] : null;
+  }
+
+  // The open pull request of each worktree's branch, for its card: one query per repo, every
+  // PULLS_EVERY and as soon as a branch shows up that wasn't asked about. A repo that couldn't
+  // be asked waits its turn, and its cards keep what they showed.
+  checkPulls(cx) {
+    if (window()?.visible === false) return;
+    const now = Date.now();
+    const byRepo = {};
+    for (const [key, g] of Object.entries(this.git)) if (g?.linked && g.branch) (byRepo[g.repo] ??= []).push({ key, ...g });
+    for (const [repo, places] of Object.entries(byRepo)) {
+      const last = this.pullsChecked[repo] ?? { at: 0, ok: true };
+      const unknown = last.ok && places.some((p) => this.pulls[p.key]?.branch !== p.branch);
+      if (this.askingPulls.has(repo) || (!unknown && now - last.at < PULLS_EVERY)) continue;
+      this.askingPulls.add(repo);
+      cx.spawn(async (cx) => {
+        let ok = false;
+        try {
+          await this.askPulls(JSON.parse(repo)[0], places);
+          ok = true;
+        } catch {
+          // The machine away, offline, gh missing or logged out.
+        } finally {
+          this.pullsChecked[repo] = { at: Date.now(), ok };
+          this.askingPulls.delete(repo);
+          cx.notify();
+        }
+      });
+    }
+  }
+
+  async askPulls(on, places) {
+    const slug = await this.slug(on, places[0].top);
+    let data = {};
+    if (slug) {
+      const fields = "{ nodes { number title author { __typename login ... on User { name } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }";
+      const parts = places.map((p, i) => `b${i}: pullRequests(headRefName: ${JSON.stringify(p.branch)}, states: OPEN, first: 1, orderBy: { field: CREATED_AT, direction: DESC }) ${fields}`);
+      const query = `query={ viewer { login } repository(owner: ${JSON.stringify(slug[0])}, name: ${JSON.stringify(slug[1])}) { ${parts.join(" ")} } }`;
+      const r = await exec("gh", ["api", "graphql", "-f", query], { cwd: places[0].top, on });
+      if (r.code !== 0) throw new Error(r.stderr || "gh api graphql failed");
+      data = JSON.parse(r.stdout).data;
+    }
+    for (const [i, p] of places.entries()) {
+      const pr = data.repository?.[`b${i}`]?.nodes?.[0];
+      const login = pr?.author?.login ?? "ghost"; // GitHub's own name for a deleted account
+      this.pulls[p.key] = !pr ? { branch: p.branch } : {
+        branch: p.branch,
+        number: pr.number,
+        title: pr.title,
+        checks: pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null,
+        login,
+        name: pr.author?.name || login,
+        bot: pr.author?.__typename === "Bot",
+        mine: login === data.viewer.login,
+      };
+    }
+  }
+
+  async askMerged(on, places) {
+    const top = places[0].top;
+    const at = await this.slug(on, top);
+    if (!at) return; // not on GitHub: nothing to ask
+    const slug = at.join("/");
     const fields = "{ nodes { ... on PullRequest { number mergedAt headRefOid url } } }";
     const parts = places.map((p, i) => `b${i}: search(type: ISSUE, first: 1, query: ${JSON.stringify(`repo:${slug} is:pr is:merged head:${p.branch}`)}) ${fields}`);
     const r = await exec("gh", ["api", "graphql", "-f", `query={ ${parts.join(" ")} }`], { cwd: top, on });
@@ -623,7 +717,7 @@ export default class Spaces extends View {
     const moving = this.moving(repo, key); // another group of this repo is being dragged
     const names = groupsOf(repo);
     const down = moving !== null && names.indexOf(moving) < names.indexOf(header); // it would land after this one
-    return h_flex().id(`group-${key}`).h(24).flex_none().pl(30).pr(8).gap(6).items_center().rounded(7)
+    return h_flex().id(`group-${key}`).h(26).flex_none().px(8).gap(6).items_center().rounded(7)
       .text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover))
       .relative()
       .when(takes && this.overGroup === key, (el) => el.bg(t.selected).text_color(t.foreground))
@@ -746,16 +840,16 @@ export default class Spaces extends View {
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+    const card = Boolean(g?.linked);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
-      .px(8)
-      .h(rowHeight({ tree }))
       .flex_none()
-      .justify_center()
-      .rounded(8)
-      .when(on, (el) => el.bg(t.selected))
-      .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+      // The gap around a card is part of it, so a drop between two cards lands.
+      .when(card, (el) => el.py(3))
+      .when(!card, (el) => el.px(8).h(30).justify_center().rounded(8))
+      .when(!card && on, (el) => el.bg(t.selected))
+      .when(!card && !on, (el) => el.hover((s) => s.bg(t.hover)))
       .when(this.pressed === i && this.over !== i, (el) => el.opacity(0.5))
       .when(this.pressed !== null && this.over === i && this.pressed !== i, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent)
@@ -797,17 +891,52 @@ export default class Spaces extends View {
         cx.notify();
       })
       .on_mouse_down("right", () => this.menu(w, key))
-      .child(
+      .child(card ? this.card({ w, g, key }, t, { on, pr, removing, mark }) :
         h_flex()
           .gap(9)
           .items_center()
-          .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
+          .child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?"))
           // The name gives way to what follows it: a label with no room was drawn over it.
           .child(div().min_w(0).when(removing, (el) => el.flex_1()).when(!removing, (el) => el.max_w(150)).truncate().text_color(removing ? t.dim : t.foreground).child(w.name))
           .children(removing ? [div().flex_none().text_size(11.5).text_color(t.dim).child("deleting…")] : g ? this.gitTail(g, tree, w.name, t, pr) : [div().flex_1()])
           .when(Boolean(mark), (el) => el.child(mark)),
       );
+  }
+
+  // A worktree: its name, its branch with the whole line to itself, and for somebody else's pull
+  // request the author. The number and checks sit on the last line then, else beside the name.
+  card({ w, g, key }, t, { on, pr, removing, mark }) {
+    const known = this.pulls[key];
+    const pull = known?.branch === g.branch && known.number ? known : null;
+    const { ticket, rest } = splitBranch(g.branch ?? "detached");
+    const theirs = pull && !pull.mine && !removing;
+    const number = pr
+      ? div().flex_none().px(4).rounded(4).bg(t.ansi2 + "26").text_size(11).text_color(t.ansi2).child(`merged #${pr.number}`)
+      : pull && h_flex().flex_none().gap(5).items_center().text_size(11).text_color(t.dim)
+        .child(`#${pull.number}`)
+        .when(Boolean(CHECKS[pull.checks]), (el) => el.child(div().flex_none().size(6).rounded(3).bg(t[CHECKS[pull.checks]])));
+    return v_flex()
+      .id(`card-${w.id}`)
+      .px(10).py(7).gap(3)
+      .rounded(9).border_1()
+      .border_color(on ? t.dim : t.border)
+      .bg(on ? t.selected : t.foreground + "0a")
+      .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+      .child(h_flex().gap(7).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_color(removing ? t.dim : t.foreground).child(cardTitle(w, g, pull)))
+        .when(removing, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("deleting…")))
+        .when(Boolean(number) && !theirs && !removing, (el) => el.child(number))
+        .when(Boolean(mark), (el) => el.child(mark)))
+      .child(h_flex().gap(6).items_center().text_size(11).font_family(settings().font_family)
+        .when(Boolean(ticket), (el) => el.child(div().flex_none().text_color(t.ansi4).child(ticket)))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(rest))
+        .when(!pr && g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
+        .when(!pr && g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`))))
+      .when(Boolean(theirs), (el) => el.child(h_flex().gap(6).items_center().text_size(11.5)
+        .child(h_flex().size(15).flex_none().rounded(8).bg(pull.bot ? t.dim : personColor(pull.login)).items_center().justify_center()
+          .text_size(7.5).font_bold().text_color("#ffffff").child(initials(pull.name)))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(pull.name))
+        .child(number)));
   }
 
   compact({ w, i }, t) {
@@ -844,7 +973,7 @@ export default class Spaces extends View {
         .when(!collapsed, el => el.child("Spaces"))
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
-      .child(v_flex().flex_1().min_h(0).px(8).pb(14).overflow_y_scrollbar().mode("always")
+      .child(v_flex().flex_1().min_h(0).pl(8).pr(12).pb(14).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.over = null; this.overGroup = null; this.pressedGroup = null; cx.notify(); })
         .children(this.grouped(t, collapsed)));
   }
