@@ -76,11 +76,13 @@ const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b
 
 const PENDING = "Pending Review"; // the group of my own pull requests that wait for a reviewer
 
-// An open pull request waits for a reviewer: it is no draft, not approved, somebody (a person or
-// a team) is asked to review it, and whoever asked for changes has been asked to look again. GitHub's decision alone stays "changes requested" then.
+// An open pull request waits for a reviewer: it is no draft, not approved, a person is asked
+// to review it (a team is nobody in particular), and whoever asked for changes has been asked to
+// look again. GitHub's decision alone stays "changes requested" then.
 export function awaitsReview(pr) {
-  if (pr.isDraft || pr.reviewDecision === "APPROVED" || !pr.reviewRequests.nodes.length) return false;
-  const asked = new Set(pr.reviewRequests.nodes.map((n) => n.requestedReviewer?.login));
+  if (pr.isDraft || pr.reviewDecision === "APPROVED") return false;
+  const asked = new Set(pr.reviewRequests.nodes.map((n) => n.requestedReviewer?.login).filter(Boolean));
+  if (!asked.size) return false;
   return pr.latestOpinionatedReviews.nodes.every((r) => r.state !== "CHANGES_REQUESTED" || asked.has(r.author?.login));
 }
 
