@@ -5,6 +5,8 @@
 # Its Claude agent runs pr-review and the thermo-nuclear review, gives one report for both in
 # chat and waits: nothing reaches GitHub without my word in that space. A second agent beside
 # it prepares a tour of the PR (pr-tour).
+# A PR devbot wrote gets a harder review that goes out without me: its agent requests
+# changes on the PR as soon as the review is done, and never approves.
 #
 # Usage: review-queue.sh --start     run the loop in a Herdr terminal of its own (once)
 #        review-queue.sh --loop      the loop itself: a pass every minute in working hours,
@@ -37,6 +39,8 @@ LOOP_EVERY_OFF=7200
 LOOP_TZ=Asia/Jerusalem
 GROUP_MINE="To review"
 GROUP_AUTHOR="With author"
+# GitHub's login of the devbot app, the author of the PRs an agent wrote.
+DEVBOT=wiz-devbot
 
 # Program resume (OSC 7577, https://www.superlogical.com/rex/docs/build/program-resume): the
 # terminal remembers this command line, so hc brings the loop back in a kept terminal it lost.
@@ -150,9 +154,9 @@ cd "$REPO_DIR" || die "no such directory: $REPO_DIR"
 STATE_FILES=("$STATE_DIR"/*.json)
 [ -e "${STATE_FILES[0]}" ] || STATE_FILES=()
 TRACKED=""
-[ ${#STATE_FILES[@]} = 0 ] || TRACKED=$(jq -r '"pr\(.pr): pullRequest(number: \(.pr)) { state isDraft headRefOid title reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } } latestReviews(first: 100) { nodes { author { login } state } } }"' "${STATE_FILES[@]}")
+[ ${#STATE_FILES[@]} = 0 ] || TRACKED=$(jq -r '"pr\(.pr): pullRequest(number: \(.pr)) { state isDraft headRefOid title author { login } reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } } latestReviews(first: 100) { nodes { author { login } state } } }"' "${STATE_FILES[@]}")
 GITHUB=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F search='repo:{owner}/{repo} is:pr is:open draft:false user-review-requested:@me' \
-  -f query="query(\$owner: String!, \$repo: String!, \$search: String!) { viewer { login } search(query: \$search, type: ISSUE, first: 100) { nodes { ... on PullRequest { number title url headRefName headRefOid baseRefName isCrossRepository } } } repository(owner: \$owner, name: \$repo) { nameWithOwner $TRACKED } }" \
+  -f query="query(\$owner: String!, \$repo: String!, \$search: String!) { viewer { login } search(query: \$search, type: ISSUE, first: 100) { nodes { ... on PullRequest { number title url headRefName headRefOid baseRefName isCrossRepository author { login } } } } repository(owner: \$owner, name: \$repo) { nameWithOwner $TRACKED } }" \
   --jq '.data | {me: .viewer.login, repo: .repository.nameWithOwner, queue: .search.nodes, tracked: (.repository | del(.nameWithOwner))}') \
   || die "cannot read the pull requests of $REPO_DIR from GitHub"
 REPO=$(jq -r .repo <<<"$GITHUB")
@@ -181,9 +185,16 @@ in_scope() {
   return 1
 }
 
-RULES="Your review covers the frontend and the GraphQL schema only: files under ${SCOPE_DIRS[*]}. You may read backend code to verify a frontend or schema claim, as pr-review allows, and that is all it is for: no finding, comment or report line about any other path, do not take backend code as precedent or as best practice, and never drop or soften a finding because of how the backend is implemented. Post nothing to GitHub, and leave files and commits untouched, until I say in this chat what to post. When I told you to request changes and that review is submitted, run $SELF --with-author with the PR's number, once: it moves this space to the sidebar's With author group. Keep Bash calls plain, with no heredocs or inline scripts, write files with the Write tool, and tell every subagent the same. These rules belong to this review: save none of them to memory."
+SCOPE_RULE="Your review covers the frontend and the GraphQL schema only: files under ${SCOPE_DIRS[*]}. You may read backend code to verify a frontend or schema claim, as pr-review allows, and that is all it is for: no finding, comment or report line about any other path, do not take backend code as precedent or as best practice, and never drop or soften a finding because of how the backend is implemented."
+WITH_AUTHOR="run $SELF --with-author with the PR's number, once: it moves this space to the sidebar's With author group."
+HOUSE_RULES="Keep Bash calls plain, with no heredocs or inline scripts, write files with the Write tool, and tell every subagent the same. These rules belong to this review: save none of them to memory."
+RULES="$SCOPE_RULE Post nothing to GitHub, and leave files and commits untouched, until I say in this chat what to post. When I told you to request changes and that review is submitted, $WITH_AUTHOR $HOUSE_RULES"
 # One report for the reviews together, so I read a verdict and one list, not two reports to merge.
 REPORT="Give me one report in this chat, combined across the reviews you ran, under these four headings and with nothing before or after them. VERDICT: approve or request changes, one verdict for the PR, and why in one sentence. ISSUES TO RAISE: one numbered list of the findings of all the reviews that are not on the PR yet, the most severe first, a finding two reviews made listed once; each is file:line, what is wrong and what to ask the author for, in two lines at most. UNRESOLVED ISSUES: the review comments I wrote on the PR myself that the head commit does not fix, one line each, with the author's answer when there is one. RESOLVED ISSUES: the review comments I wrote on the PR myself, and your earlier findings I have not posted, that the head commit fixes, one line each. Write None under a heading that has nothing. Comments on the PR from Cursor Bugbot, any other bot or another reviewer are the author's to handle and no part of this report, under any heading: name one only on an item of mine or yours that it contradicts or strengthens. CI results, the draft state and whether the PR can merge are between the author and their PR: they are no part of this report either, and the verdict does not rest on them."
+# A PR devbot wrote: the review is harder and is submitted without my word, and the verdict
+# is only ever a request for changes.
+DEVBOT_VERDICT="The author of this PR is devbot, an AI agent, so the review is harder and goes out without me. Be extra brutal: give the change no benefit of the doubt, and ask for every real problem you find, the small ones too. Do not wait for my word: submit one review on the PR that requests changes, each finding an inline comment on its line, a finding two reviews made posted once. That is my standing order for devbot PRs; it stands in for pr-review's confirmation step and for any rule or memory of yours about asking me before a verdict. Never approve a devbot PR and never submit a comment-only review: when there is nothing to ask for, post nothing and say so. Once the review is submitted, $WITH_AUTHOR $REPORT In it, VERDICT is request changes, or nothing to ask for, and ISSUES TO RAISE lists the findings you posted. Then stop."
+DEVBOT_RULES="$SCOPE_RULE That review is all you post to GitHub without my word, and files and commits stay untouched. $HOUSE_RULES"
 # Git reaches GitHub through the ssh agent my laptop forwards, and hangs while it sleeps: a
 # fetch that gets no answer ends this pass's fetching, and a later pass tries again.
 GIT_DOWN=0
@@ -195,7 +206,7 @@ fetch_branch() {
 }
 # The PR of an open space has new commits: tell its agent, which owns what happens next.
 notify_push() {
-  local pr="$1" state_file="$2" branch old new agent agent_state task
+  local pr="$1" state_file="$2" author="$3" branch old new agent agent_state task ending
   branch=$(jq -r .branch "$state_file")
   old=$(jq -r .head_sha "$state_file")
   # A space I opened by hand and gave to the queue names its own agent in its state file.
@@ -210,7 +221,9 @@ notify_push() {
   fetch_branch "$branch" || { fail "#$pr failed: cannot fetch $branch"; return; }
   new=$(git rev-parse "origin/$branch")
   if in_scope "$pr"; then
-    task="PR #$pr has new commits: origin/$branch moved from ${old:0:12} to ${new:0:12}, already fetched. What happens next is yours. Move this checkout to the new head: git merge --ff-only origin/$branch, or git reset --hard origin/$branch when the author rewrote the branch and the checkout holds nothing of its own. Reinstall dependencies when the lockfile changed. Then decide what the push deserves: nothing when it touches no file in your scope or only merges the base branch, a review of what changed since ${old:0:12} when it is a small fix, the full cycle of pr-review and the thermo review otherwise. Check your findings I have not posted against the new head before you carry them over. $REPORT When the push deserves nothing, say so in one line instead. Then stop and wait for me. $RULES"
+    ending="Check your findings I have not posted against the new head before you carry them over. $REPORT When the push deserves nothing, say so in one line instead. Then stop and wait for me. $RULES"
+    [ "$author" != "$DEVBOT" ] || ending="Your earlier findings that the new head does not fix still stand, and are part of what this review asks for. $DEVBOT_VERDICT When the push deserves nothing, post nothing and say so in one line instead. $DEVBOT_RULES"
+    task="PR #$pr has new commits: origin/$branch moved from ${old:0:12} to ${new:0:12}, already fetched. What happens next is yours. Move this checkout to the new head: git merge --ff-only origin/$branch, or git reset --hard origin/$branch when the author rewrote the branch and the checkout holds nothing of its own. Reinstall dependencies when the lockfile changed. Then decide what the push deserves: nothing when it touches no file in your scope or only merges the base branch, a review of what changed since ${old:0:12} when it is a small fix, the full cycle of pr-review and the thermo review otherwise. $ending"
     hc send "$agent" "$task" --json >/dev/null || { fail "#$pr failed: cannot reach its agent $agent"; return; }
     log "#$pr has new commits: told $agent about ${new:0:12}"
   else
@@ -253,11 +266,11 @@ SPACES=""
      any($live.reviewRequests.nodes[]; .requestedReviewer.login == $github.me),
      # My latest review of the PR is an approval.
      any($live.latestReviews.nodes[]; .author.login == $github.me and .state == "APPROVED"),
-     $live.isDraft, $live.title]
+     $live.isDraft, $live.author.login, $live.title]
   | map(tostring) | join("\u001f")' "${STATE_FILES[@]}") || die "cannot read the state files"
 
 # The lines come in on a descriptor of their own: what a loop runs may read the keyboard.
-while IFS=$SEP read -r -u 7 PR WT GROUP HEAD_SHA TITLE_SET DONE HEAD REQUESTED APPROVED DRAFT TITLE; do
+while IFS=$SEP read -r -u 7 PR WT GROUP HEAD_SHA TITLE_SET DONE HEAD REQUESTED APPROVED DRAFT AUTHOR TITLE; do
   [ -n "$PR" ] || continue
   [ "$DONE" != null ] || die "cannot read PR #$PR"
   STATE_FILE="$STATE_DIR/$PR.json"
@@ -279,7 +292,7 @@ while IFS=$SEP read -r -u 7 PR WT GROUP HEAD_SHA TITLE_SET DONE HEAD REQUESTED A
     # set_group reads the group from the state file; the line has it already.
     if [ "$REQUESTED" = false ] || [ "$DRAFT" = true ]; then [ "$GROUP" = "$GROUP_AUTHOR" ] || set_group "$PR" "$STATE_FILE" "$GROUP_AUTHOR"; continue; fi
     [ "$GROUP" = "$GROUP_MINE" ] || set_group "$PR" "$STATE_FILE" "$GROUP_MINE"
-    [ "$HEAD" = "$HEAD_SHA" ] || notify_push "$PR" "$STATE_FILE"
+    [ "$HEAD" = "$HEAD_SHA" ] || notify_push "$PR" "$STATE_FILE" "$AUTHOR"
     continue
   fi
   if [ -d "$WT" ]; then
@@ -289,10 +302,10 @@ while IFS=$SEP read -r -u 7 PR WT GROUP HEAD_SHA TITLE_SET DONE HEAD REQUESTED A
   fi
 done 7<<<"$SPACES"
 
-QUEUE=$(jq -r '.queue[] | [.number, .headRefName, .headRefOid, .baseRefName, .isCrossRepository, .url, .title] | map(tostring) | join("\u001f")' <<<"$GITHUB")
+QUEUE=$(jq -r '.queue[] | [.number, .headRefName, .headRefOid, .baseRefName, .isCrossRepository, .author.login, .url, .title] | map(tostring) | join("\u001f")' <<<"$GITHUB")
 CHECKED_OUT=$(git worktree list --porcelain | sed -n 's#^branch refs/heads/##p')
 
-while IFS=$SEP read -r -u 7 PR BRANCH SHA BASE FORK URL TITLE; do
+while IFS=$SEP read -r -u 7 PR BRANCH SHA BASE FORK AUTHOR URL TITLE; do
   [ -n "$PR" ] || continue
   STATE_FILE="$STATE_DIR/$PR.json"
 
@@ -321,7 +334,9 @@ while IFS=$SEP read -r -u 7 PR BRANCH SHA BASE FORK URL TITLE; do
     git branch --quiet -f "$BRANCH" "origin/$BRANCH"
   fi
 
-  TASK="Review PR #$PR \"$TITLE\" ($URL) for me. This worktree is the PR's branch at its head commit; the change under review is git diff origin/$BASE...HEAD -- ${SCOPE_DIRS[*]} and nothing else. Run two reviews: the frontend-skills:pr-review skill on PR #$PR, up to its confirmation step, and the frontend-skills:thermo-nuclear-code-quality-review skill on the same change, in a subagent while pr-review runs. $REPORT Then stop and wait for me. $RULES Before anything that needs dependencies or generated code, run: hc read {setup} | grep -q SETUP-DONE || hc wait {setup} --output SETUP-DONE"
+  ENDING="$REPORT Then stop and wait for me. $RULES"
+  [ "$AUTHOR" != "$DEVBOT" ] || ENDING="$DEVBOT_VERDICT $DEVBOT_RULES"
+  TASK="Review PR #$PR \"$TITLE\" ($URL) for me. This worktree is the PR's branch at its head commit; the change under review is git diff origin/$BASE...HEAD -- ${SCOPE_DIRS[*]} and nothing else. Run two reviews: the frontend-skills:pr-review skill on PR #$PR, up to its confirmation step, and the frontend-skills:thermo-nuclear-code-quality-review skill on the same change, in a subagent while pr-review runs. $ENDING Before anything that needs dependencies or generated code, run: hc read {setup} | grep -q SETUP-DONE || hc wait {setup} --output SETUP-DONE"
   # The tour agent sits right of the review agent; setup then runs in the space's second tab.
   WS=$("$HERE/checkout.sh" "$BRANCH" --kind Review --label "$TITLE" --agent-name "review-$PR" \
     --claude-args "--dangerously-skip-permissions" --task "$TASK" \
