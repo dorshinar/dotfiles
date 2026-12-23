@@ -1,6 +1,7 @@
 #!/bin/bash
 # Open a Herdr review space for every open PR that asks for my review directly (not through a
-# team) and touches what I review: frontend code and the GraphQL schema, never backend code.
+# team), is not a draft, and touches what I review: frontend code and the GraphQL schema, never
+# backend code.
 # Its Claude agent runs pr-review and the thermo-nuclear review, gives one report for both in
 # chat and waits: nothing reaches GitHub without my word in that space. A second agent beside
 # it prepares a tour of the PR (pr-tour).
@@ -15,9 +16,10 @@
 # already opened for its current head commit: a review I closed reopens only after a push.
 # A space opened here follows its PR for as long as both are open, and the sidebar lists it
 # by whose move it is: in "To review" while the PR asks for my review, where its agent is told
-# of new commits and decides what they deserve, and in "With author" once I reviewed it, where
-# pushes go untold until the author asks again. It is closed once I approved the PR, unless
-# the author asked again since, or it is merged or closed, and its checkout is clean.
+# of new commits and decides what they deserve, and in "With author" once I reviewed it or
+# while it is a draft, where pushes go untold until the author asks again or marks it ready.
+# It is closed once I approved the PR, unless the author asked again since, or it is merged
+# or closed, and its checkout is clean.
 set -euo pipefail
 
 log() { echo "review-queue: $*"; }
@@ -141,14 +143,15 @@ flock -n 9 || { log "the previous pass is still going"; exit 0; }
 cd "$REPO_DIR" || die "no such directory: $REPO_DIR"
 
 # One GraphQL call answers all a pass asks GitHub about pull requests: the repository's name,
-# my login, the open PRs that ask for my review, and every PR that has a state file. gh fills
-# {owner} and {repo} from the checkout. A pass starts a process for a handful of things, not
-# for each field of each PR: the box makes a new process slow, and a pass comes every minute.
+# my login, the open PRs that ask for my review and are not drafts, and every PR that has a
+# state file. gh fills {owner} and {repo} from the checkout. A pass starts a process for a
+# handful of things, not for each field of each PR: the box makes a new process slow, and a
+# pass comes every minute.
 STATE_FILES=("$STATE_DIR"/*.json)
 [ -e "${STATE_FILES[0]}" ] || STATE_FILES=()
 TRACKED=""
-[ ${#STATE_FILES[@]} = 0 ] || TRACKED=$(jq -r '"pr\(.pr): pullRequest(number: \(.pr)) { state headRefOid title reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } } latestReviews(first: 100) { nodes { author { login } state } } }"' "${STATE_FILES[@]}")
-GITHUB=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F search='repo:{owner}/{repo} is:pr is:open user-review-requested:@me' \
+[ ${#STATE_FILES[@]} = 0 ] || TRACKED=$(jq -r '"pr\(.pr): pullRequest(number: \(.pr)) { state isDraft headRefOid title reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } } latestReviews(first: 100) { nodes { author { login } state } } }"' "${STATE_FILES[@]}")
+GITHUB=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F search='repo:{owner}/{repo} is:pr is:open draft:false user-review-requested:@me' \
   -f query="query(\$owner: String!, \$repo: String!, \$search: String!) { viewer { login } search(query: \$search, type: ISSUE, first: 100) { nodes { ... on PullRequest { number title url headRefName headRefOid baseRefName isCrossRepository } } } repository(owner: \$owner, name: \$repo) { nameWithOwner $TRACKED } }" \
   --jq '.data | {me: .viewer.login, repo: .repository.nameWithOwner, queue: .search.nodes, tracked: (.repository | del(.nameWithOwner))}') \
   || die "cannot read the pull requests of $REPO_DIR from GitHub"
@@ -250,11 +253,11 @@ SPACES=""
      any($live.reviewRequests.nodes[]; .requestedReviewer.login == $github.me),
      # My latest review of the PR is an approval.
      any($live.latestReviews.nodes[]; .author.login == $github.me and .state == "APPROVED"),
-     $live.title]
+     $live.isDraft, $live.title]
   | map(tostring) | join("\u001f")' "${STATE_FILES[@]}") || die "cannot read the state files"
 
 # The lines come in on a descriptor of their own: what a loop runs may read the keyboard.
-while IFS=$SEP read -r -u 7 PR WT GROUP HEAD_SHA TITLE_SET DONE HEAD REQUESTED APPROVED TITLE; do
+while IFS=$SEP read -r -u 7 PR WT GROUP HEAD_SHA TITLE_SET DONE HEAD REQUESTED APPROVED DRAFT TITLE; do
   [ -n "$PR" ] || continue
   [ "$DONE" != null ] || die "cannot read PR #$PR"
   STATE_FILE="$STATE_DIR/$PR.json"
@@ -272,8 +275,9 @@ while IFS=$SEP read -r -u 7 PR WT GROUP HEAD_SHA TITLE_SET DONE HEAD REQUESTED A
     [ -d "$WT" ] || continue
     # A push to a PR that is with its author goes untold, and head_sha stays at the commit
     # last reviewed: once the author asks for my review again, the agent hears of all of it.
+    # A draft is with its author too, whatever it asks for, until it is marked ready.
     # set_group reads the group from the state file; the line has it already.
-    if [ "$REQUESTED" = false ]; then [ "$GROUP" = "$GROUP_AUTHOR" ] || set_group "$PR" "$STATE_FILE" "$GROUP_AUTHOR"; continue; fi
+    if [ "$REQUESTED" = false ] || [ "$DRAFT" = true ]; then [ "$GROUP" = "$GROUP_AUTHOR" ] || set_group "$PR" "$STATE_FILE" "$GROUP_AUTHOR"; continue; fi
     [ "$GROUP" = "$GROUP_MINE" ] || set_group "$PR" "$STATE_FILE" "$GROUP_MINE"
     [ "$HEAD" = "$HEAD_SHA" ] || notify_push "$PR" "$STATE_FILE"
     continue
